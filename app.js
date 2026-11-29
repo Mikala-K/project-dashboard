@@ -11,14 +11,21 @@ const PRIORITY_RANK = { High: 0, Medium: 1, Low: 2 };
 const TASK_STATUS_RANK = { 'In progress': 0, Open: 1, Blocked: 2, Backlog: 3 };
 const UP_NEXT_COUNT = 5;
 const REPEATS = ['Weekly', 'Every 2 weeks', 'Monthly'];
-// Until her 40-hour weeks start, 15 of the 40 hours stay frozen (about 25 working hours)
 const FULL_TIME_START = '2027-01-11';
 const DEFAULT_FROZEN = 15;
 // Nathan's 40-hour framework: paid work 25 to 30, upside software 5 to 10, personal projects 5 to 10
+// Framework buckets with default percent ranges of the weekly target
 const FRAMEWORK = [
-  ['Paid work', ['Billable', 'Internal'], 25, 30, 'Billable plus Internal (client work, admin, check-ins)'],
-  ['Upside', ['Upside'], 5, 10, 'Internal tools that could earn revenue, like SPRK'],
-  ['Personal', ['Personal'], 5, 10, 'Personal projects, like this dashboard'],
+  ['Paid work', ['Billable', 'Internal'], 65, 75, 'Billable plus Internal (client work, admin, check-ins)'],
+  ['Upside', ['Upside'], 10, 25, 'Internal tools that could earn revenue, like SPRK'],
+  ['Personal', ['Personal'], 10, 25, 'Personal projects, like this dashboard'],
+];
+// Default work windows per weekday (0 = Sunday). order: 1 fills first, 2 next, 3 last, 0 = only for bumps.
+// main is the planned window; extra (evenings) only takes bumped work.
+const DEFAULT_WINDOWS = [
+  { main: ['15:00', '18:00'], extra: ['', ''], order: 2 },
+  ...[1, 2, 3, 4, 5].map(() => ({ main: ['10:00', '13:00'], extra: ['20:00', '22:00'], order: 1 })),
+  { main: ['11:00', '13:00'], extra: ['', ''], order: 3 },
 ];
 const KEY_STORE = 'pd_key';
 
@@ -1494,23 +1501,31 @@ const shortDate = (iso) => { const d = parseIso(iso); return d ? d.toLocaleDateS
 const logDay = (l) => { const v = String(l.completed_at || ''); return toIso(v.slice(0, 10)) || toIso(v.split(' ')[0]) || ''; };
 
 // Each person's hour settings live on their Team row: hours_target plus a plan
-// { no_cap, frozen, frozen_until, framework: [[label, min, max], ...] } with min/max for a full target week
+// { no_cap, framework_pct: [[label, min%, max%], ...], windows: [7 x { main, extra, order }] }
 function hoursPlan(person) {
   const t = (state.data.team || []).find((p) => p.name === person) || {};
   let plan = null;
   try { plan = t.hours_plan ? JSON.parse(t.hours_plan) : null; } catch (e) { plan = null; }
   if (!plan) return null;
-  const fw = Array.isArray(plan.framework) && plan.framework.length ? plan.framework : FRAMEWORK.map(([l, , lo, hi]) => [l, lo, hi]);
-  return { target: Number(t.hours_target) || 40, noCap: !!plan.no_cap, frozen: Number(plan.frozen) || 0, frozenUntil: plan.frozen_until || '', framework: fw };
+  const target = Number(t.hours_target) || 40;
+  // Framework is percent ranges of the weekly target; older plans saved hours for a full week, so convert those
+  let pct = Array.isArray(plan.framework_pct) && plan.framework_pct.length ? plan.framework_pct : null;
+  if (!pct && Array.isArray(plan.framework) && plan.framework.length) {
+    const full = Number(plan.full_target) || 40;
+    pct = plan.framework.map(([l, lo, hi]) => [l, Math.round((Number(lo) / full) * 20) * 5, Math.round((Number(hi) / full) * 20) * 5]);
+  }
+  if (!pct) pct = FRAMEWORK.map(([l, , lo, hi]) => [l, lo, hi]);
+  const windows = Array.isArray(plan.windows) && plan.windows.length === 7 ? plan.windows : DEFAULT_WINDOWS;
+  return { target, noCap: !!plan.no_cap, frozen: 0, frameworkPct: pct, windows, raw: plan };
 }
+const myWindows = () => (hoursPlan(state.data.user.name) || {}).windows || DEFAULT_WINDOWS;
 
 function weekSettings(ws, person = state.data.user.name) {
   const plan = hoursPlan(person);
   const row = (state.data.weeks || []).find((w) => (String(w.week_start).slice(0, 10) === ws || toIso(String(w.week_start)) === ws) && (w.person || '') === person);
   if (!plan) return { setUp: false, noCap: true, capacity: 0, frozen: 0, notes: row ? row.notes : '' };
   const cap = row && row.capacity_hours !== '' ? Number(row.capacity_hours) : plan.target;
-  const frozen = row && row.frozen_hours !== '' ? Number(row.frozen_hours) : (plan.frozenUntil && addDays(ws, 6) < plan.frozenUntil ? plan.frozen : 0);
-  return { setUp: true, noCap: plan.noCap, capacity: cap, frozen, notes: row ? row.notes : '', plan };
+  return { setUp: true, noCap: plan.noCap, capacity: cap, frozen: 0, notes: row ? row.notes : '', plan };
 }
 
 function weekData(ws, person = state.data.user.name) {
@@ -1544,19 +1559,21 @@ function renderHours() {
   const available = capped ? Math.max(0, set.capacity - set.frozen) : 0;
   const w = weekData(ws, person);
   const left = round2(available - w.total);
-  const fullTarget = set.plan ? set.plan.target : 40;
-  const scale = capped && fullTarget ? available / fullTarget : 1;
+  // Planned time from this week's game plan (future blocks), by time type, shown as a hatched extension on the framework bars
+  const gpWeek = (state.gp || {})[ws];
+  const plannedByType = {};
+  if (self && gpWeek && typeof gpPlannedByType === 'function') Object.assign(plannedByType, gpPlannedByType(ws));
   const who = self ? 'You have' : `${person} has`;
 
   // Week bar: logged time by type, then what's left, then frozen hours
-  const segs = [...TIME_TYPES.map((t) => [t, w.byType[t]]), ...(capped ? [['Left', Math.max(0, left)], ['Frozen', set.frozen]] : [])].filter(([, h]) => h > 0);
-  const barTotal = capped ? (Math.max(set.capacity, w.total + set.frozen) || 1) : (w.total || 1);
+  const segs = [...TIME_TYPES.map((t) => [t, w.byType[t]]), ...(capped ? [['Left', Math.max(0, left)]] : [])].filter(([, h]) => h > 0);
+  const barTotal = capped ? (Math.max(set.capacity, w.total) || 1) : (w.total || 1);
   const bar = el('div', { class: 'week-bar', role: 'img', 'aria-label': `${w.total} of ${available} hours logged` },
     segs.map(([t, h]) => el('div', { class: 'week-seg', 'data-type': t, style: `flex: ${h} 1 0`, title: `${t}: ${h} h` },
       (h / barTotal) > 0.07 ? el('span', {}, `${round2(h)}`) : null)));
 
   // Framework rows come from the person's plan (same three buckets); no-cap plans compare shares of logged time
-  const planFw = set.plan ? set.plan.framework : [];
+  const planFw = set.plan ? set.plan.frameworkPct : [];
   const framework = !set.setUp ? [] : FRAMEWORK.map(([label, types, dlo, dhi, hint]) => {
     const own = planFw.find((f) => f[0] === label) || [label, dlo, dhi];
     const got = round2(types.reduce((t, x) => t + (w.byType[x] || 0), 0));
@@ -1568,15 +1585,17 @@ function renderHours() {
         el('p', { class: 'field-hint' }, hint));
     }
     const lo = Number(own[1]) || 0; const hi = Number(own[2]) || 0;
-    const min = round2(lo * scale); const max = round2(hi * scale);
+    const min = round2((lo / 100) * available); const max = round2((hi / 100) * available);
+    const plan = round2(types.reduce((t, x) => t + (plannedByType[x] || 0), 0));
     const note = got < min ? `${round2(min - got)} h under` : got > max ? `${round2(got - max)} h over` : 'In range';
-    const top = Math.max(max * 1.25, got, 1);
+    const top = Math.max(max * 1.25, got + plan, 1);
     return el('div', { class: 'fw-row' },
-      el('div', { class: 'fw-head' }, el('strong', {}, label), el('span', {}, `${got} h of ${min} to ${max} h`), el('span', { class: `fw-note${note === 'In range' ? ' ok' : ''}` }, note)),
+      el('div', { class: 'fw-head' }, el('strong', {}, label), el('span', {}, `${got} h of ${min} to ${max} h (${lo} to ${hi}%)`), el('span', { class: `fw-note${note === 'In range' ? ' ok' : ''}` }, note)),
       el('div', { class: 'fw-track' },
         el('div', { class: 'fw-range', style: `left: ${(min / top) * 100}%; width: ${((max - min) / top) * 100}%` }),
+        plan ? el('div', { class: 'fw-plan', 'data-type': types[0], style: `left: ${(got / top) * 100}%; width: ${Math.min(100, (plan / top) * 100)}%`, title: `${plan} h planned in the game plan` }) : null,
         el('div', { class: 'fw-fill', 'data-type': types[0], style: `width: ${Math.min(100, (got / top) * 100)}%` })),
-      el('p', { class: 'field-hint' }, hint));
+      el('p', { class: 'field-hint' }, plan ? `${hint}. Hatched: ${plan} h still planned this week` : hint));
   });
 
   // Day by day
@@ -1653,20 +1672,19 @@ function renderHours() {
     el('div', { class: 'tiles' },
       el('div', { class: 'tile' }, el('span', {}, 'Logged'), el('strong', {}, `${w.total} h`), el('span', {}, capped ? `of ${available} h available` : (set.setUp ? 'no weekly cap' : 'this week'))),
       capped ? el('div', { class: 'tile' }, el('span', {}, left >= 0 ? 'Left' : 'Over'), el('strong', {}, `${Math.abs(left)} h`), el('span', {}, 'this week')) : null,
-      capped ? el('div', { class: 'tile' }, el('span', {}, 'Frozen'), el('strong', {}, `${set.frozen} h`), el('span', {}, set.frozen ? `of ${set.capacity} h` : 'none this week')) : null,
       el('div', { class: 'tile' }, el('span', {}, 'Sessions'), el('strong', {}, `${round2(w.sessions.reduce((t, s) => t + (Number(s.hours) || 0), 0))} h`), el('span', {}, plural(w.sessions.length, 'session')))),
     el('div', { class: 'panel' },
       el('div', { class: 'projects-head' }, el('h3', {}, 'This week'),
         self && capped ? el('button', { type: 'button', class: 'link', onclick: () => openWeekEdit(ws, set) }, 'Adjust this week') : null),
       set.notes ? el('p', { class: 'field-hint' }, set.notes) : null,
       w.total || capped ? bar : null,
-      el('div', { class: 'legend' }, [...TIME_TYPES, ...(capped ? ['Left', 'Frozen'] : [])].map((t) => el('span', { 'data-type': t }, t))),
+      el('div', { class: 'legend' }, [...TIME_TYPES, ...(capped ? ['Left'] : [])].map((t) => el('span', { 'data-type': t }, t))),
       dayRow,
       noTime ? el('p', { class: 'field-hint' }, `${plural(noTime, 'entry')} this week ${noTime === 1 ? 'has' : 'have'} no time. Add it with Edit in the Log.`) : null),
     set.setUp ? el('div', { class: 'panel' },
-      el('div', { class: 'projects-head' }, el('h3', {}, capped ? `${fullTarget}-hour framework` : 'Where the time went'),
-        self ? el('button', { type: 'button', class: 'link', onclick: () => openHoursSetup() }, 'Hour settings') : null),
-      el('p', { class: 'field-hint' }, !capped ? 'No weekly cap, so this shows how logged time splits up' : scale === 1 ? `Targets for a full ${fullTarget}-hour week` : `Targets scaled to ${self ? 'your' : 'the'} ${available} available hours`),
+      el('div', { class: 'projects-head' }, el('h3', {}, capped ? 'Framework' : 'Where the time went'),
+        self ? el('button', { type: 'button', class: 'link', onclick: () => openHoursSetup() }, 'Preferences') : null),
+      el('p', { class: 'field-hint' }, !capped ? 'No weekly cap, so this shows how logged time splits up' : `Percent ranges of this week's ${available} hours. The bracket is the range to land in`),
       framework) : null,
     el('div', { class: 'panel' },
       el('h3', {}, 'By project'),
@@ -1691,40 +1709,66 @@ function renderHours() {
   if (self && weekPanel && typeof gamePlanPanel === 'function') weekPanel.after(gamePlanPanel(ws));
 }
 
-// Hour settings: weekly target (or no cap), frozen hours until a date, and the three-bucket framework
+// Preferences: weekly target (or no cap), framework percent ranges, and work windows for the game planner
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 function openHoursSetup() {
-  const plan = hoursPlan(state.data.user.name) || { target: 40, noCap: false, frozen: 0, frozenUntil: '', framework: FRAMEWORK.map(([l, , lo, hi]) => [l, lo, hi]) };
+  const plan = hoursPlan(state.data.user.name) || { target: 40, noCap: false, frameworkPct: FRAMEWORK.map(([l, , lo, hi]) => [l, lo, hi]), windows: DEFAULT_WINDOWS, raw: {} };
+  const targetIn = el('input', { name: 'hours_target', type: 'number', min: 0, step: 0.5, value: plan.target });
   const fwRows = FRAMEWORK.map(([label, , dlo, dhi, hint]) => {
-    const own = plan.framework.find((f) => f[0] === label) || [label, dlo, dhi];
-    return el('div', { class: 'row' },
-      field(`${label} min`, el('input', { name: `min_${label}`, type: 'number', min: 0, step: 0.5, value: own[1] }), hint),
-      field(`${label} max`, el('input', { name: `max_${label}`, type: 'number', min: 0, step: 0.5, value: own[2] })));
+    const own = plan.frameworkPct.find((f) => f[0] === label) || [label, dlo, dhi];
+    const calc = el('span', { class: 'field-hint' });
+    const lo = el('input', { name: `min_${label}`, type: 'number', min: 0, max: 100, step: 5, value: own[1] });
+    const hi = el('input', { name: `max_${label}`, type: 'number', min: 0, max: 100, step: 5, value: own[2] });
+    const show = () => { const t = Number(targetIn.value) || 0; calc.textContent = `About ${round2((Number(lo.value) || 0) / 100 * t)} to ${round2((Number(hi.value) || 0) / 100 * t)} h a week. ${hint}`; };
+    [lo, hi, targetIn].forEach((x) => x.addEventListener('input', show));
+    show();
+    return el('div', { class: 'pref-fw' }, el('strong', {}, label),
+      el('div', { class: 'row' }, field('Min %', lo), field('Max %', hi)), calc);
   });
-  showDialog('Hour settings', [
-    el('p', { class: 'form-sub' }, 'How many hours a week you aim for and how you want them split. Hours themselves still come from the Log.'),
+  const orderOpts = [['1', 'Fill first'], ['2', 'Fill second'], ['3', 'Fill last'], ['0', 'Only for bumps']];
+  const winRows = DAY_NAMES.map((name, i) => {
+    const w = plan.windows[i] || DEFAULT_WINDOWS[i];
+    return el('div', { class: 'pref-day' },
+      el('strong', {}, name),
+      el('div', { class: 'row' },
+        field('Main from', el('input', { type: 'time', step: 900, name: `ms_${i}`, value: w.main[0] || '' })),
+        field('to', el('input', { type: 'time', step: 900, name: `me_${i}`, value: w.main[1] || '' })),
+        field('Order', select(`o_${i}`, orderOpts, String(w.order ?? 1)))),
+      el('div', { class: 'row' },
+        field('Bump window from', el('input', { type: 'time', step: 900, name: `xs_${i}`, value: w.extra[0] || '' })),
+        field('to', el('input', { type: 'time', step: 900, name: `xe_${i}`, value: w.extra[1] || '' }))));
+  });
+  showDialog('Preferences', [
+    el('p', { class: 'form-sub' }, 'Your own settings. Hours still come from the Log.'),
+    el('h3', { class: 'end-title' }, 'Weekly hours'),
     el('div', { class: 'row' },
-      field('Weekly target hours', el('input', { name: 'hours_target', type: 'number', min: 0, step: 0.5, value: plan.target })),
+      field('Weekly target hours', targetIn, 'Change it any time, like 25 now and 40 from Jan 11'),
       el('label', { class: 'switch' }, el('input', { type: 'checkbox', name: 'no_cap', checked: plan.noCap || null }), 'No weekly cap, just track what I log')),
-    el('div', { class: 'row' },
-      field('Frozen hours', el('input', { name: 'frozen', type: 'number', min: 0, step: 0.5, value: plan.frozen }), 'Hours held back each week, like 15 until a start date'),
-      field('Frozen until', el('input', { name: 'frozen_until', type: 'date', value: plan.frozenUntil }))),
-    el('h3', { class: 'end-title' }, 'Framework, for a full target week'),
+    el('h3', { class: 'end-title' }, 'Framework'),
+    el('p', { class: 'field-hint' }, 'Percent of your weekly hours for each kind of work. The hours follow your target'),
     ...fwRows,
+    el('h3', { class: 'end-title' }, 'Work windows for the game plan'),
+    el('p', { class: 'field-hint' }, 'Generate fills main windows in order: Fill first, then second, then last. Bump windows (like evenings) only take work you bump. Leave a day blank to keep it off'),
+    ...winRows,
+    el('h3', { class: 'end-title' }, 'Notifications'),
+    el('p', { class: 'field-hint' }, 'Coming with phone and desktop alerts: new task, completions and notes, blockers cleared, tasks due today'),
   ], async (v) => {
+    const windows = DAY_NAMES.map((_, i) => ({ main: [v[`ms_${i}`] || '', v[`me_${i}`] || ''], extra: [v[`xs_${i}`] || '', v[`xe_${i}`] || ''], order: Number(v[`o_${i}`]) || 0 }));
     const hours_plan = {
-      no_cap: v.no_cap === 'on', frozen: Number(v.frozen) || 0, frozen_until: v.frozen_until || '',
-      framework: FRAMEWORK.map(([label]) => [label, Number(v[`min_${label}`]) || 0, Number(v[`max_${label}`]) || 0]),
+      ...(plan.raw || {}), no_cap: v.no_cap === 'on',
+      framework_pct: FRAMEWORK.map(([label]) => [label, Number(v[`min_${label}`]) || 0, Number(v[`max_${label}`]) || 0]),
+      windows,
     };
+    delete hours_plan.frozen; delete hours_plan.frozen_until; delete hours_plan.framework;
     await post('session', { action: 'hours_setup', hours_target: v.hours_target, hours_plan });
-    status('Hour settings saved');
-  }, 'Save settings');
+    status('Preferences saved');
+  }, 'Save preferences');
 }
 
 function openWeekEdit(ws, set) {
   showDialog(`Adjust week of ${shortDate(ws)}`, [
     el('div', { class: 'row' },
-      field('Capacity hours', el('input', { name: 'capacity_hours', type: 'number', min: 0, step: 0.25, value: set.capacity })),
-      field('Frozen hours', el('input', { name: 'frozen_hours', type: 'number', min: 0, step: 0.25, value: set.frozen }), 'Hours held back, like the 15 until Jan 11')),
+      field('Hours this week', el('input', { name: 'capacity_hours', type: 'number', min: 0, step: 0.25, value: set.capacity }), 'Just this week; your weekly target stays the same')),
     field('Notes', el('input', { name: 'notes', value: set.notes || '' })),
   ], async (v) => {
     await post('session', { action: 'week_save', week_start: ws, ...v });

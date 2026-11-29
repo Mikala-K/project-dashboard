@@ -591,3 +591,7 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 @media (max-width: 900px) { .gp-week { grid-template-columns: 1fr; } .gp-day { min-height: 0; } }
 .gp-tray .gp-chip-main { flex: 1 1 auto; }
 .gp-tray .gp-est { margin: 0 4px; }
+.gp-bump { font-size: 12px; justify-self: end; }
+.fw-plan { position: absolute; top: 3px; bottom: 3px; border-radius: 4px; background: repeating-linear-gradient(45deg, var(--type), var(--type) 3px, transparent 3px, transparent 7px); opacity: .55; }
+.pref-fw, .pref-day { border-left: 3px solid var(--accent); padding: 2px 0 4px 12px; margin: 6px 0; }
+.pref-day .row { gap: 8px; }
