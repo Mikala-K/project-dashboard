@@ -30,6 +30,7 @@ const state = {
   // Desktop layout: split (both), next (Up next wide), projects (Up next tucked away)
   layout: 'split', projLayout: 'projects', lastView: 'home', nextFolded: false,
   week: '',
+  dismissed: new Set(), seenNotifs: new Set(), notifsPrimed: false, loadedAt: 0,
 };
 
 // ---------- key handling ----------
@@ -140,7 +141,11 @@ function dueBump(t) {
   return null;
 }
 const PRI_ORDER = { High: 0, Medium: 1, Low: 2 };
+// A task that another open task lists in "Blocked by" is High for whoever has it, so the blocker gets cleared first
+const blockedIds = (t) => String(t.blocked_by || '').split(/[\s,]+/).filter(Boolean);
+const waitingOn = (t) => state.data.tickets.filter((b) => b.status !== 'Done' && b.ticket_id !== t.ticket_id && blockedIds(b).includes(t.ticket_id));
 function effPriority(t) {
+  if (t.ticket_id && waitingOn(t).length) return 'High';
   const rep = repeatState(t);
   if (rep) return rep.priority;
   const set = t.priority || 'Low';
@@ -178,10 +183,10 @@ function upNext() {
 }
 
 // ---------- load ----------
-async function load(retried = false) {
+async function load(retried = false, quiet = false) {
   const key = currentKey();
   if (!key) { showGate(); return; }
-  status('Loading…');
+  if (!quiet) status('Loading…');
   try {
     const res = await fetch(`${API}?key=${encodeURIComponent(key)}`);
     const body = await res.json().catch(() => ({}));
@@ -189,12 +194,16 @@ async function load(retried = false) {
     if (!res.ok || !body.ok) throw new Error(body.error || `Server answered ${res.status}`);
     // Marker rows left by removed calendar meetings never show on the page
     body.log = (body.log || []).filter((l) => l.source !== 'Removed' && (l.log_id || l.task));
+    body.notifications = (body.notifications || []).filter((n) => !state.dismissed.has(n.notif_id));
     state.data = body;
+    state.loadedAt = Date.now();
     $('gate').hidden = true;
     render();
-    status('');
+    alertNew(body.notifications);
+    if (!quiet) status('');
   } catch (err) {
     console.error(err);
+    if (quiet) return;
     if (!retried) { status('Busy for a moment, trying again…'); setTimeout(() => load(true), 8000); return; }
     status('Could not load the dashboard. Wait a minute, then press Refresh.');
   }
@@ -221,7 +230,7 @@ function applyLayout(view) {
   $('push-right').disabled = mode === 'next';
   $('strip-right').textContent = view === 'project' ? 'Project' : 'Projects';
   $('next-fold').setAttribute('aria-expanded', String(!state.nextFolded));
-  $('next-fold').setAttribute('aria-label', state.nextFolded ? 'Expand Up next' : 'Collapse Up next');
+  $('next-fold').setAttribute('aria-label', state.nextFolded ? 'Expand top priorities' : 'Collapse top priorities');
 }
 // The arrows push the divider: left shrinks Up next, right widens it
 const pushLeft = () => setLayout(layoutMode(route().view) === 'next' ? 'split' : 'projects');
@@ -243,6 +252,7 @@ function render() {
   $('next-section').hidden = wide;
   $('app').classList.toggle('full', wide);
   applyLayout(r.view);
+  renderNotifs();
   renderSessionBar();
   renderWeekStrip(r.view);
   document.querySelectorAll('.tabs a').forEach((a) => a.setAttribute('aria-current', a.dataset.view === r.view ? 'page' : 'false'));
@@ -270,7 +280,9 @@ function taskRow(t, opts = {}) {
     opts.markSub ? null : (t.category || null),
     opts.showAssignee ? (t.assignee || 'Unassigned') : null,
     t.blocked_by ? `Waiting on ${t.blocked_by}` : null,
+    !opts.markSub && waitingOn(t).length ? `Blocking ${waitingOn(t).map((b) => b.ticket_id).join(', ')}` : null,
   ].filter(Boolean);
+  const handoff = handoffFor(t);
   const parent = opts.markSub && t.parent_ticket ? (t._parent || state.data.tickets.find((x) => x.ticket_id === t.parent_ticket)) : null;
   const li = el('li', { class: 'task', 'data-priority': t._priority || effPriority(t) },
     el('input', { type: 'checkbox', class: 'tick', 'aria-label': `Check off ${t.task}`, onchange: (e) => { e.target.checked = false; openComplete(t); } }),
@@ -278,6 +290,8 @@ function taskRow(t, opts = {}) {
       el('button', { type: 'button', class: 'task-open', onclick: () => openTask({ task: t }) },
         el('span', { class: 'task-id' }, t.ticket_id), ' ', el('span', { class: 'task-name' }, t.task)),
       el('span', { class: 'task-meta' }, meta.map((m) => el('span', {}, m))),
+      handoff ? el('span', { class: 'task-handoff' }, handoff) : null,
+      opts.markSub && waitingOn(t).length ? el('span', { class: 'task-parent' }, `${waitingOn(t).map((b) => b.ticket_id).join(', ')} is waiting on this`) : null,
       parent ? el('span', { class: 'task-parent' }, 'Subtask of ',
         el('button', { type: 'button', class: 'link', onclick: () => openTask({ task: parent }) }, `${parent.ticket_id} ${parent.task}`)) : null,
       kids.length && !opts.expandAll ? el('button', {
@@ -618,7 +632,11 @@ function renderTasks() {
           onchange: (e) => quickSave(t, 'category', e.target.value) }),
         el('datalist', { id: `cats-${t.ticket_id}` }, split(p.categories).map((c) => el('option', { value: c })))]
         : (t.category || '')),
-      assignee: el('td', {}, state.ticketing ? pick(t, 'assignee', [['', 'Unassigned'], ...d.people.map((n) => [n, n])], 'Assignee') : (t.assignee || 'Unassigned')),
+      assignee: el('td', {}, state.ticketing ? el('select', {
+        class: 'inline-select', 'aria-label': `Assignee for ${t.ticket_id}`,
+        onchange: (e) => (e.target.value === d.user.name ? quickSave(t, 'assignee', e.target.value) : openHandoff(t, e.target.value)),
+      }, [['', 'Unassigned'], ...d.people.map((n) => [n, n])].map(([v, l]) => el('option', { value: v, selected: String(t.assignee || '') === v }, l)))
+        : (t.assignee || 'Unassigned')),
       priority: el('td', {}, state.ticketing ? pick(t, 'priority', [['High', 'High'], ['Medium', 'Medium'], ['Low', 'Low']], 'Priority')
         : el('span', { class: 'pill', 'data-priority': effPriority(t) }, effPriority(t))),
       status: el('td', {}, state.ticketing ? pick(t, 'status', TASK_STATUSES.map((s) => [s, s]), 'Status') : t.status),
@@ -778,6 +796,56 @@ function deleteTaskButton(t) {
   return btn;
 }
 
+// Handing a task to someone else (or to the backlog): an optional note they see on the task,
+// plus an "alert me" checkbox. Hidden, and left out of the save, while the task is assigned to me.
+function handoffFields(t = {}) {
+  const me = state.data.user.name;
+  const label = (who) => (who ? `Note to ${who}` : 'Note for whoever picks this up');
+  const lab = el('span', { class: 'field-label' }, '');
+  const note = el('textarea', { name: 'handoff_note', rows: 2, placeholder: 'Optional, like a text message' }, t.handoff_note || '');
+  const check = el('input', { type: 'checkbox', name: 'notify_me', value: 'yes', checked: t.notify_me === me || null });
+  const box = el('div', { class: 'handoff-box' },
+    el('label', { class: 'field' }, lab, note, el('span', { class: 'field-hint' }, 'Shows on the task in their top priorities')),
+    el('label', { class: 'check' }, check, 'Alert me when this task has been completed'));
+  box.setTo = (who) => {
+    lab.textContent = label(who);
+    box.hidden = who === me;
+    note.disabled = box.hidden; check.disabled = box.hidden;
+  };
+  box.start = { note: t.handoff_note || '', notify: t.notify_me === me };
+  return box;
+}
+// Turns the form values into what the webhook expects; only sends what changed
+function handoffValues(v, box) {
+  const out = {};
+  if (box.hidden) { delete v.handoff_note; delete v.notify_me; return out; }
+  const note = String(v.handoff_note || '').trim();
+  const notify = !!v.notify_me;
+  delete v.handoff_note; delete v.notify_me;
+  if (note !== box.start.note) out.handoff_note = note;
+  if (notify !== box.start.notify) out.notify_me = notify ? 'yes' : '';
+  return out;
+}
+// The note left by whoever handed me this task, shown on the task
+function handoffFor(t) {
+  const me = state.data.user.name;
+  if (!t.handoff_note || !split(t.assignee).includes(me) || t.assigned_by === me) return '';
+  return `From ${t.assigned_by || t.created_by || 'a teammate'}: "${t.handoff_note}"`;
+}
+// Ticketing mode: changing the assignee to someone else (or Unassigned) asks for the handoff note first
+function openHandoff(t, to) {
+  const box = handoffFields({});
+  box.setTo(to);
+  showDialog(to ? `Hand ${t.ticket_id} to ${to}` : `Unassign ${t.ticket_id}`, [
+    el('p', { class: 'form-sub' }, `${t.ticket_id} ${t.task}`),
+    box,
+  ], async (v) => {
+    await post('ticket/update', { ticket_id: t.ticket_id, assignee: to, ...handoffValues(v, box) });
+    status(to ? `Handed to ${to}` : 'Unassigned');
+  }, to ? 'Hand it off' : 'Unassign');
+  $('dialog').addEventListener('close', () => { if (state.data) render(); }, { once: true });
+}
+
 function openTask({ task, project, parent }) {
   const d = state.data;
   const t = task || {};
@@ -797,7 +865,12 @@ function openTask({ task, project, parent }) {
     el('strong', {}, kids.length ? `${plural(kids.length, 'open subtask')}` : 'No open subtasks'),
     kids.length ? el('ul', {}, kids.map((k) => el('li', {}, el('button', { type: 'button', class: 'link', onclick: () => swapTo(() => openTask({ task: k })) }, `${k.ticket_id} ${k.task}`), k.status !== 'Open' ? ` (${k.status})` : ''))) : null,
     el('button', { type: 'button', class: 'link', onclick: () => swapTo(() => openTask({ project: t.project, parent: t.ticket_id })) }, 'Add a subtask')) : null;
+  const handoff = handoffFor(t);
+  const hbox = handoffFields(t);
+  const startAssignee = t.assignee ?? (task ? '' : d.user.name);
+  hbox.setTo(startAssignee);
   const form = showDialog(task ? `Edit ${t.ticket_id}` : 'New task', [
+    handoff ? el('p', { class: 'task-handoff' }, handoff) : null,
     relations,
     field('Task', el('input', { name: 'task', required: true, value: t.task || '' })),
     field('Description', el('textarea', { name: 'description', rows: 2 }, t.description || '')),
@@ -805,9 +878,10 @@ function openTask({ task, project, parent }) {
       field('Project', select('project', projects, projId)),
       field('Category', el('input', { name: 'category', list: 'cat-list', value: t.category || '' }), 'Like Xano, Softr, G Sheets')),
     el('div', { class: 'row' },
-      field('Assignee', select('assignee', people, t.assignee ?? (task ? '' : d.user.name))),
+      field('Assignee', select('assignee', people, startAssignee)),
       field('Priority', select('priority', [['High', 'High'], ['Medium', 'Medium'], ['Low', 'Low']], t.priority || 'Low')),
       field('Status', select('status', TASK_STATUSES.map((s) => [s, s]), t.status || 'Open'))),
+    hbox,
     el('div', { class: 'row' },
       field('Due date', el('input', { name: 'due_date', type: 'date', value: toIso(t.due_date) })),
       field('Estimated hours', el('input', { name: 'est_hours', type: 'number', min: 0, step: 0.25, value: t.est_hours || '' }))),
@@ -818,25 +892,33 @@ function openTask({ task, project, parent }) {
       field('Time type', select('time_type', typeOpts(projId), t.time_type || ''), 'Switch to Internal for setup, admin or anything not billed'),
       field('Blocked by', el('input', { name: 'blocked_by', value: t.blocked_by || '' }), 'Task IDs, like T-004')),
     field('Repeats', select('repeat', [['', 'Does not repeat'], ...REPEATS.map((x) => [x, x])], t.repeat || ''),
-      'Checking it off logs it and reopens it with the next due date. It stays out of Up next until the day before (Medium), then turns High on the due date'),
+      'Checking it off logs it and reopens it with the next due date. It stays out of Top priorities until the day before (Medium), then turns High on the due date'),
     field('Notes', el('textarea', { name: 'notes', rows: 2 }, t.notes || '')),
     cats,
     task ? deleteTaskButton(t) : null,
   ], async (v) => {
-    if (task) await post('ticket/update', { ticket_id: t.ticket_id, ...v });
-    else {
+    const hand = handoffValues(v, hbox);
+    if (task) {
+      // A new note to the same person sends them a fresh notification
+      const renote = hand.handoff_note && v.assignee === (t.assignee || '');
+      await post('ticket/update', { ticket_id: t.ticket_id, ...v, ...hand, ...(renote ? { handoff: true } : {}) });
+    } else {
       const out = await post('ticket', v);
       let newId = out.ticket_id || (out.ticket || {}).ticket_id;
-      if (v.repeat && !newId) {
+      const handing = !hbox.hidden;
+      if ((v.repeat || handing) && !newId) {
         await load();
-        const mine = state.data.tickets.filter((x) => x.task === v.task.trim() && !x.repeat).sort((a, b) => idNum(b.ticket_id) - idNum(a.ticket_id));
+        const mine = state.data.tickets.filter((x) => x.task === v.task.trim()).sort((a, b) => idNum(b.ticket_id) - idNum(a.ticket_id));
         newId = mine.length ? mine[0].ticket_id : '';
       }
-      if (v.repeat && newId) await post('ticket/update', { ticket_id: newId, repeat: v.repeat });
+      // Add Ticket only saves the basics; repeat and the handoff go in a quick follow-up update
+      const extra = { ...(v.repeat ? { repeat: v.repeat } : {}), ...(handing ? { handoff: true, ...hand } : {}) };
+      if (newId && Object.keys(extra).length) await post('ticket/update', { ticket_id: newId, ...extra });
     }
     status(task ? 'Task saved' : 'Task added');
   }, task ? 'Save task' : 'Add task');
 
+  form.elements.assignee.addEventListener('change', (e) => hbox.setTo(e.target.value));
   // Picking a different project refreshes its milestones, possible parent tasks and categories
   form.elements.project.addEventListener('change', (e) => {
     const id = e.target.value;
@@ -883,12 +965,18 @@ function openComplete(t) {
   const lastSub = parent && subtasksOf(parent).every((k) => k.ticket_id === t.ticket_id);
   const repeats = REPEATS.includes(t.repeat);
   const live = liveSession();
+  const me = state.data.user.name;
+  const giver = t.assigned_by || t.created_by || '';
+  const handoff = handoffFor(t);
   showDialog('Check off task', [
     el('p', { class: 'form-sub' }, `${t.ticket_id} ${t.task}`),
+    handoff ? el('p', { class: 'task-handoff' }, handoff) : null,
     repeats ? el('p', { class: 'form-warn' }, `This repeats ${t.repeat.toLowerCase()}. Checking it off saves this check-in to the Log and moves it to ${shortDate(nextDue(t))}.`) : null,
     kids.length ? el('p', { class: 'form-warn' }, `This also checks off its ${plural(kids.length, 'open subtask')} (${kids.map((k) => k.ticket_id).join(', ')}) with the note "Done with ${t.ticket_id}" and 0 min.`) : null,
     field('Summary or findings', doneBox(), 'Leave blank to save it as "done"'),
     el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Estimated time spent on task'), timeStepper('actual_hours', repeats ? undefined : t.actual_hours)),
+    giver && giver !== me ? field(`Note to ${giver} (optional)`, el('textarea', { name: 'note_to_creator', rows: 2, placeholder: 'Anything they should know' }),
+      `${giver} gets a notification when you write something here${t.notify_me === giver ? ' (they asked to be alerted either way)' : ''}`) : null,
   ], async (v) => {
     const sid = live ? { session_id: live.session_id } : {};
     for (const k of kids) await post('ticket/update', { ticket_id: k.ticket_id, complete: { what_was_done: `Done with ${t.ticket_id}`, actual_hours: 0, ...sid } });
@@ -1038,6 +1126,55 @@ function sessionMinutes(s) {
   if (!start) return 0;
   const until = s.status === 'Paused' ? (stampDate(s.paused_at) || new Date()) : new Date();
   return Math.max(0, Math.round((until - start) / 60000) - (Number(s.break_minutes) || 0));
+}
+
+// ---------- notifications ----------
+// Shown above the session bar: completions, handoffs and blockers cleared. Dismiss marks them read.
+async function dismissNotifs(ids) {
+  ids.forEach((id) => state.dismissed.add(id));
+  state.data.notifications = state.data.notifications.filter((n) => !ids.includes(n.notif_id));
+  renderNotifs();
+  try { await post('session', { action: 'notif_read', ids }); } catch (ex) { status(`Could not dismiss: ${ex.message}`); }
+}
+function renderNotifs() {
+  const bar = $('notif-bar');
+  const list = (state.data && state.data.notifications) || [];
+  bar.hidden = !list.length;
+  if (!list.length) { bar.replaceChildren(); return; }
+  const canAsk = 'Notification' in window && Notification.permission === 'default';
+  bar.replaceChildren(
+    el('ul', { class: 'notif-list' }, list.map((n) => {
+      const t = state.data.tickets.find((x) => x.ticket_id === n.ticket_id);
+      return el('li', { class: 'notif', 'data-kind': n.kind || '' },
+        el('span', { class: 'notif-text' }, n.message),
+        el('span', { class: 'notif-when' }, shortStamp(n.created_at)),
+        t ? el('button', { type: 'button', class: 'link', onclick: () => openTask({ task: t }) }, 'Open task') : null,
+        el('button', { type: 'button', class: 'link', onclick: () => dismissNotifs([n.notif_id]) }, 'Dismiss'));
+    })),
+    el('div', { class: 'notif-actions' },
+      canAsk ? el('button', { type: 'button', class: 'link', onclick: async () => { await Notification.requestPermission(); renderNotifs(); } }, 'Get desktop alerts') : null,
+      list.length > 1 ? el('button', { type: 'button', class: 'link', onclick: () => dismissNotifs(list.map((n) => n.notif_id)) }, 'Dismiss all') : null));
+}
+const shortStamp = (s) => { const d = stampDate(s); return d ? d.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : (s || ''); };
+// A browser alert for notifications that arrived since the last refresh (only if alerts are allowed)
+function alertNew(list) {
+  const fresh = list.filter((n) => !state.seenNotifs.has(n.notif_id));
+  const first = !state.notifsPrimed;
+  list.forEach((n) => state.seenNotifs.add(n.notif_id));
+  state.notifsPrimed = true;
+  if (first || !fresh.length || !('Notification' in window) || Notification.permission !== 'granted') return;
+  try { new Notification('WIPP dashboard', { body: fresh.length === 1 ? fresh[0].message : `${fresh.length} new updates`, tag: 'wipp-dashboard' }); } catch (e) { /* some browsers only allow this from a service worker */ }
+}
+// Quiet refresh every 3 minutes while the page is open, unless a popup is open or something is being typed
+const POLL_MS = 3 * 60 * 1000;
+function busy() {
+  const a = document.activeElement;
+  return $('dialog').open || (a && ['INPUT', 'SELECT', 'TEXTAREA'].includes(a.tagName));
+}
+function poll() {
+  if (!state.data || document.visibilityState !== 'visible' || busy()) return;
+  if (Date.now() - (state.loadedAt || 0) < POLL_MS - 5000) return;
+  load(true, true);
 }
 
 function renderSessionBar() {
@@ -1581,16 +1718,13 @@ function renderWeekStrip(view) {
   const live = liveSession();
   const sessHours = round2(w.sessions.reduce((t, s) => t + (Number(s.hours) || 0), 0) + (live ? sessionMinutes(live) / 60 : 0));
   const worked = round2(Math.max(w.total, sessHours));
-  // How far through the week we are, by the clock (Sunday 00:00 to Saturday 24:00)
-  const start = parseIso(ws);
-  const through = Math.min(1, Math.max(0, (Date.now() - start.getTime()) / (7 * 864e5)));
+  // No on-pace marker for now: it comes back once the game planner knows the week's planned blocks
   const pct = available ? Math.min(100, (worked / available) * 100) : (worked ? 100 : 0);
   box.replaceChildren(el('a', { class: 'week-card', href: '#hours', style: 'text-decoration: none; color: inherit' },
     el('div', {}, el('h2', {}, 'This week'), el('span', { class: 'week-sub' }, `${shortDate(ws)} to ${shortDate(addDays(ws, 6))}`)),
     el('div', { class: 'pace-wrap' },
-      el('div', { class: 'pace', role: 'img', 'aria-label': `${worked} of ${available} hours, ${Math.round(through * 100)}% through the week` },
-        el('div', { class: 'pace-fill', style: `width: calc(${pct}% - 6px)` }),
-        available ? el('div', { class: 'pace-mark', style: `left: ${through * 100}%`, 'data-label': `On pace: ${round2(available * through)} h` }) : null)),
+      el('div', { class: 'pace', role: 'img', 'aria-label': available ? `${worked} of ${available} hours` : `${worked} hours logged` },
+        el('div', { class: 'pace-fill', style: `width: calc(${pct}% - 6px)` }))),
     el('div', { class: 'week-num' }, `${worked}`, el('small', {}, available ? `of ${available} h` : 'h logged'))));
 }
 
@@ -1688,3 +1822,5 @@ state.lastView = route().view;
 load();
 // Keep the session timer fresh
 setInterval(() => { if (state.data && liveSession()) renderSessionBar(); }, 30000);
+setInterval(poll, POLL_MS);
+document.addEventListener('visibilitychange', poll);

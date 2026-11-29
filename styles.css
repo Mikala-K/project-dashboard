@@ -464,11 +464,9 @@ a.link { text-decoration: none; }
 .week-card .week-sub { font-size: 13px; color: var(--ink-soft); display: block; }
 .pace { position: relative; height: 16px; background: var(--header); border-radius: 8px; overflow: visible; }
 .pace-fill { position: absolute; inset: 3px auto 3px 3px; border-radius: 6px; background: linear-gradient(90deg, var(--accent), var(--link)); }
-.pace-mark { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink); border-radius: 1px; }
-.pace-mark::after { content: attr(data-label); position: absolute; top: 22px; right: 0; font-size: 11px; color: var(--ink-soft); white-space: nowrap; }
 .week-num { font-family: var(--font-head); font-size: 22px; white-space: nowrap; }
 .week-num small { font-family: var(--font-body); font-size: 13px; color: var(--ink-soft); margin-left: 4px; }
-.week-card .pace-wrap { padding-bottom: 14px; }
+.week-card .pace-wrap { padding-bottom: 0; }
 @media (max-width: 640px) { .week-card { grid-template-columns: 1fr auto; } .week-card .pace-wrap { grid-column: 1 / -1; grid-row: 2; } }
 .log-summary { margin: 8px 0 0; font-size: 14px; }
 .sess-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
@@ -525,3 +523,18 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 .search-sub { font-size: 12px; color: var(--ink-soft); }
 .search-none { margin: 8px 10px; font-size: 14px; color: var(--ink-soft); }
 @media (max-width: 640px) { .tabs { flex-wrap: wrap; } .search { width: 100%; margin: 6px 0 8px; } }
+
+/* Notifications (above the session bar) */
+.notif-bar { max-width: 1180px; margin: 0 auto; padding: 12px 20px 10px; }
+.notif-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.notif { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; padding: 10px 14px; border-radius: 10px;
+  background: var(--accent-pale); border-left: 4px solid var(--accent); }
+.notif[data-kind="unblocked"] { border-left-color: var(--link); }
+.notif-text { flex: 1 1 260px; }
+.notif-when { font-size: 13px; color: var(--ink-soft); }
+.notif-actions { display: flex; justify-content: flex-end; gap: 14px; margin-top: 4px; }
+.notif-actions:empty { display: none; }
+/* Handoff note on a task, and the handoff fields in the task form */
+.task-handoff { display: block; font-size: 14px; color: var(--ink-soft); font-style: italic; margin-top: 2px; }
+.handoff-box { border-left: 3px solid var(--accent); padding: 4px 0 4px 12px; display: grid; gap: 8px; }
+.handoff-box[hidden] { display: none; }
