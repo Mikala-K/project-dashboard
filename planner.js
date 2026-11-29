@@ -1,7 +1,7 @@
 // ---------- game planner ----------
 // Lives in the Hours tab under "This week". Talks to the Game Planner Apps Script inside the dashboard sheet:
 // busy times from the calendars shared with the WIPP account, the Plan tab, and pushing "WIPP work" blocks.
-const GP_URL = '';
+const GP_URL = 'https://script.google.com/macros/s/AKfycbyKZsptQGHys5et1avXtjh4il-Q5NccANxmDh_-o9cYZokY8PGGOuhcLDHv4wXyG4iU/exec';
 
 const GP_SWITCH = '2027-01-11'; // full-time windows start here
 // Work windows by weekday (0 = Sunday). Kind decides fill order: mornings first, then Sunday, Saturday, evenings
@@ -51,8 +51,13 @@ const gpFocus = (b) => (b.focusCustom && b.focus ? b.focus : gpAutoFocus(b));
 
 async function gpCall(action, payload = {}) {
   if (!GP_URL) throw new Error('The Game Planner link is not set up yet');
-  const res = await fetch(GP_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-    body: JSON.stringify({ key: currentKey(), action, ...payload }) });
+  let res;
+  try {
+    res = await fetch(GP_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ key: currentKey(), action, ...payload }) });
+  } catch (e) {
+    throw new Error('Could not reach the Game Planner. In Apps Script, Deploy > Manage deployments: "Who has access" needs to be Anyone');
+  }
   const out = await res.json().catch(() => ({}));
   if (!out.ok) throw new Error(out.error || `Game Planner answered ${res.status}`);
   return out;
