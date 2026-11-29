@@ -240,6 +240,7 @@ const pushRight = () => setLayout(layoutMode(route().view) === 'projects' ? 'spl
 function route() {
   const h = location.hash.replace(/^#/, '');
   if (h.startsWith('project/')) return { view: 'project', id: decodeURIComponent(h.slice(8)) };
+  if (h.startsWith('log/')) return { view: 'log', id: decodeURIComponent(h.slice(4)) };
   if (h === 'tasks' || h === 'log' || h === 'hours') return { view: h };
   return { view: 'home' };
 }
@@ -259,7 +260,8 @@ function render() {
   renderNext();
   if (r.view === 'home') { renderChips(); renderProjects(); }
   if (r.view === 'tasks') renderTasks();
-  if (r.view === 'log') renderLog();
+  if (r.view === 'log') { renderLog(); focusLogItem(r.id); }
+  if (r.view !== 'log' || !r.id) state.focusedLog = '';
   if (r.view === 'hours') renderHours();
   if (r.view === 'project') renderProjectPage(r.id);
 }
@@ -666,7 +668,7 @@ function logList(entries, showProject) {
 function logItem(l, showProject) {
   return el('li', { class: 'log-item' },
     el('div', { class: 'log-head' },
-      el('strong', {}, [l.ticket_id, l.task].filter(Boolean).join(' ')),
+      el('strong', {}, l.source === 'Calendar' ? `MEETING: ${l.task}` : [l.ticket_id, l.task].filter(Boolean).join(' ')),
       el('span', {}, [l.completed_at, l.completed_by, l.actual_hours ? `${l.actual_hours} h` : ''].filter(Boolean).join(', '))),
     el('div', { class: 'type-chips' },
       el('span', { class: 'type-chip', 'data-type': typeOf(l) }, typeOf(l)),
@@ -674,6 +676,8 @@ function logItem(l, showProject) {
     showProject ? el('p', { class: 'log-project' }, projectName(l.project)) : null,
     l.completed_by === state.data.user.name ? el('button', { type: 'button', class: 'link log-edit', onclick: () => openLogEdit(l) }, 'Edit') : null,
     l.what_was_done ? el('p', { class: 'log-summary' }, l.what_was_done) : null,
+    l.handoff ? el('p', { class: 'task-handoff' }, `Handed off. ${l.handoff}`) : null,
+    l.est_hours !== undefined && l.est_hours !== '' && l.actual_hours !== '' ? el('p', { class: 'log-est' }, `Estimated ${fmtMins(Number(l.est_hours) * 60)}, took ${fmtMins(Number(l.actual_hours) * 60)}`) : null,
     el('dl', { class: 'log-notes' },
       l.what_changed ? [el('dt', {}, 'Changed or found'), el('dd', {}, l.what_changed)] : null,
       l.next_steps ? [el('dt', {}, 'Next'), el('dd', {}, l.next_steps)] : null),
@@ -682,25 +686,61 @@ function logItem(l, showProject) {
 
 // "yyyy-MM-dd HH:mm" for sorting, whichever way the sheet wrote the date
 const stampOf = (v) => { const s = String(v || ''); const day = toIso(s.slice(0, 10)) || toIso(s.split(' ')[0]); const time = (s.match(/(\d{1,2}:\d{2})/) || [])[1] || '00:00'; return day ? `${day} ${time.padStart(5, '0')}` : ''; };
+// Older sessions saved an auto recap ("Project: task, task" per line); that's now the "Covered" list, so hide it
+const ownRecap = (text) => {
+  const lines = String(text || '').split('\n').map((x) => x.trim()).filter(Boolean);
+  const names = state.data.projects.map((p) => p.display_name).concat('No project');
+  return lines.length && !lines.every((x) => names.some((n) => x.startsWith(`${n}:`))) ? text : '';
+};
 function sessionGroup(s, entries, isLive) {
   const projects = [...new Set(entries.map((l) => l.project).filter(Boolean))];
   const hours = isLive ? round2(sessionMinutes(s) / 60) : (s.hours || 0);
   const when = isLive ? `In progress since ${clock(s.start)}${s.status === 'Paused' ? ' (paused)' : ''}` : `${clock(s.start)} to ${clock(s.end)}`;
   // Collapsed by default; remembers which ones you opened until the page reloads
   state.openSessions = state.openSessions || new Set();
-  const box = el('details', { class: `session-group${isLive ? ' live' : ''}`, open: state.openSessions.has(s.session_id) || null },
+  const covered = buildRecap(entries.filter((l) => !/^misc\b/i.test(String(l.task || '')))
+    .map((l) => ({ task: l.source === 'Calendar' ? `MEETING: ${l.task}` : [l.ticket_id, l.task].filter(Boolean).join(' '), project: l.project, hours: Number(l.actual_hours) || 0 })));
+  const box = el('details', { class: `session-group${isLive ? ' live' : ''}`, id: `log-${s.session_id}`, open: state.openSessions.has(s.session_id) || null },
     el('summary', { class: 'log-head' },
       el('strong', {}, `Session, ${parseIso(s.date) ? parseIso(s.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : s.date}`),
       el('span', {}, [when, `${hours} h`, plural(entries.length, 'entry'), s.status === 'Needs review' ? 'needs review' : ''].filter(Boolean).join(', '))),
     projects.length ? el('div', { class: 'type-chips' }, projects.map((p) => el('span', { class: 'type-chip' }, projectName(p)))) : null,
+    // Session summary: her own recap, then everything covered in the session by project
+    ownRecap(s.recap) || covered ? el('div', { class: 'session-summary' },
+      ownRecap(s.recap) ? el('p', { class: 'recap' }, s.recap) : null,
+      covered ? el('div', {}, el('span', { class: 'field-label' }, 'Covered in this session'), el('ul', { class: 'covered' }, covered.split('\n').map((line) => el('li', {}, line)))) : null) : null,
     el('div', { class: 'card-actions' },
-      s.timesheet_line ? copyButton(() => s.timesheet_line, 'Copy snippet') : null,
+      s.timesheet_line ? copyButton(() => s.timesheet_line, 'Copy timesheet snippet') : null,
       isLive ? el('button', { type: 'button', class: 'link', onclick: () => openEndSession(s) }, 'End session')
-        : el('button', { type: 'button', class: 'link', onclick: () => openEndSession(s, true) }, s.status === 'Needs review' ? 'Review' : 'Edit')),
+        : el('button', { type: 'button', class: 'link', onclick: () => openEndSession(s, true) }, 'Review session details')),
     entries.length ? el('ol', { class: 'log-list nested' }, entries.map((l) => logItem(l, false)))
       : el('p', { class: 'meter-empty' }, 'Nothing checked off in this session yet.'));
   box.addEventListener('toggle', () => { if (box.open) state.openSessions.add(s.session_id); else state.openSessions.delete(s.session_id); });
   return el('li', {}, box);
+}
+// Entries outside a session: a collapsed "Meeting, Wed, Nov 25" or "Task, Wed, Nov 25" row that opens to the entry
+function looseGroup(l) {
+  state.openSessions = state.openSessions || new Set();
+  const meeting = l.source === 'Calendar';
+  const at = stampOf(l.completed_at);
+  const day = parseIso(at.slice(0, 10));
+  const title = meeting ? `MEETING: ${l.task}` : [l.ticket_id, l.task].filter(Boolean).join(' ');
+  const box = el('details', { class: 'session-group loose', id: `log-${l.log_id}`, open: state.openSessions.has(l.log_id) || null },
+    el('summary', { class: 'log-head' },
+      el('strong', {}, `${meeting ? 'Meeting' : 'Task'}, ${day ? day.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : l.completed_at}`),
+      el('span', {}, [title, at ? clock(at.slice(11)) : '', l.actual_hours !== '' && l.actual_hours !== undefined ? `${l.actual_hours} h` : ''].filter(Boolean).join(', '))),
+    el('ol', { class: 'log-list nested' }, logItem(l, true)));
+  box.addEventListener('toggle', () => { if (box.open) state.openSessions.add(l.log_id); else state.openSessions.delete(l.log_id); });
+  return el('li', {}, box);
+}
+// A link like #log/S-012 or #log/L-031 opens the Log with just that session, meeting or task opened
+function focusLogItem(id) {
+  if (!id || state.focusedLog === id) return;
+  state.focusedLog = id;
+  state.openSessions = new Set([id]);
+  renderLog();
+  const node = document.getElementById(`log-${id}`);
+  if (node) setTimeout(() => node.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
 }
 function renderLog() {
   const d = state.data;
@@ -723,7 +763,7 @@ function renderLog() {
   }
   for (const l of d.log) {
     if (claimed.has(l.log_id) || !match(l)) continue;
-    items.push({ at: stampOf(l.completed_at), node: logItem(l, true) });
+    items.push({ at: stampOf(l.completed_at), node: looseGroup(l) });
   }
   items.sort((a, b) => b.at.localeCompare(a.at));
   // Week headings (Sunday to Saturday) keep the long scroll easy to skim
@@ -1336,7 +1376,7 @@ function openEndSession(s, isReview = false) {
   let miscTouched = !!miscOld;
   miscStepper.addEventListener('click', (e) => { if (e.target.closest('button')) { miscTouched = true; setTimeout(update, 0); } });
 
-  const recapBox = el('textarea', { name: 'recap', rows: 3 }, s.recap || '');
+  const recapBox = el('textarea', { name: 'recap', rows: 3, placeholder: 'What you worked through, decisions, what is next' }, ownRecap(s.recap) || '');
   const sheetBox = el('textarea', { name: 'timesheet_line', rows: 2 }, s.timesheet_line || '');
 
   const rowMins = (r, sel) => Math.round((Number(r.querySelector(sel).value) || 0) * 60);
@@ -1394,7 +1434,6 @@ function openEndSession(s, isReview = false) {
   }
   const rebuild = () => {
     const items = collect().filter((x) => x.kind !== 'misc');
-    recapBox.value = buildRecap(items);
     sheetBox.value = buildTimesheet(items);
   };
   [startIn, endIn, brkIn].forEach((i) => i.addEventListener('input', update));
@@ -1416,10 +1455,11 @@ function openEndSession(s, isReview = false) {
     el('p', { class: 'field-hint' }, 'Calls, meetings, videos or anything that was not a task'),
     extraRows,
     miscRow,
-    el('div', { class: 'end-title-row' }, el('h3', { class: 'end-title' }, 'Recap'),
+    el('h3', { class: 'end-title' }, 'Session recap'),
+    field('In your own words', recapBox, 'Anything that isn\'t a task. The Log adds a list of everything covered in this session under it'),
+    el('div', { class: 'end-title-row' }, el('span', { class: 'field-label' }, 'Timesheet line for Gusto'),
       el('button', { type: 'button', class: 'link', onclick: rebuild }, 'Rebuild from tasks and extras')),
-    field('By project', recapBox),
-    field('Timesheet line for Gusto', sheetBox, 'One short line. Copied when you save'),
+    field('', sheetBox, 'One short line. Copied when you save'),
   ], async (v, form, submitter) => {
     const items = collect();
     const review = submitter && submitter.value === 'review';
@@ -1439,7 +1479,7 @@ function openEndSession(s, isReview = false) {
     setTimeout(() => status(''), 2500);
   }, 'Save session', null, [{ label: 'Review later', value: 'review' }]);
 
-  if (!recapBox.value && !sheetBox.value) rebuild();
+  if (!sheetBox.value) rebuild();
   update();
 }
 
