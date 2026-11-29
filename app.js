@@ -1683,9 +1683,12 @@ function renderHours() {
           el('strong', {}, `${shortDate(s.date)}, ${clock(s.start)} to ${clock(s.end)}`),
           el('span', {}, [`${s.hours} h`, s.status === 'Needs review' ? 'Needs review' : ''].filter(Boolean).join(', '))),
         el('div', { class: 'card-actions' },
-          s.timesheet_line ? copyButton(() => s.timesheet_line, 'Copy snippet') : null,
-          self ? el('button', { type: 'button', class: 'link', onclick: () => openEndSession(s, true) }, s.status === 'Needs review' ? 'Review' : 'Edit') : null)))) : el('p', { class: 'meter-empty' }, 'No finished sessions this week.')),
+          s.timesheet_line ? copyButton(() => s.timesheet_line, 'Copy timesheet snippet') : null,
+          self ? el('button', { type: 'button', class: 'link', onclick: () => openEndSession(s, true) }, 'Review session details') : null)))) : el('p', { class: 'meter-empty' }, 'No finished sessions this week.')),
   ].filter(Boolean));
+  // The game plan sits right under "This week" (your own hours only)
+  const weekPanel = [...view.querySelectorAll('.panel')].find((p) => (p.querySelector('h3') || {}).textContent === 'This week');
+  if (self && weekPanel && typeof gamePlanPanel === 'function') weekPanel.after(gamePlanPanel(ws));
 }
 
 // Hour settings: weekly target (or no cap), frozen hours until a date, and the three-bucket framework

@@ -544,3 +544,50 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 .session-summary .recap { margin: 0; white-space: pre-wrap; }
 .covered { margin: 4px 0 0; padding-left: 18px; font-size: 14px; color: var(--ink-soft); }
 .log-est { font-size: 13px; color: var(--ink-soft); margin: 4px 0 0; }
+
+/* Game plan (Hours tab) */
+.gp-total { color: var(--ink-soft); font-size: 14px; }
+.gp-actions { flex-wrap: wrap; gap: 8px; margin: 6px 0 4px; }
+.gp-actions .top-btn[disabled] { opacity: .5; cursor: default; }
+.gp-msg { margin: 4px 0 8px; }
+.gp-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+.gp-block, .gp-day { min-width: 0; }
+.gp-day { background: var(--header); border-radius: 10px; padding: 8px; display: flex; flex-direction: column; gap: 6px; min-height: 120px; }
+.gp-day.today { outline: 2px solid var(--accent); }
+.gp-day.past { opacity: .8; }
+.gp-day-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 14px; }
+.gp-day-head span { color: var(--ink-soft); font-size: 13px; }
+.gp-busy { font-size: 12px; padding: 5px 7px; border-radius: 6px; background: repeating-linear-gradient(45deg, #23253a, #23253a 6px, #1d1f30 6px, #1d1f30 12px); color: var(--ink-soft); display: grid; }
+.gp-busy span { font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gp-session { font-size: 12px; padding: 5px 7px; border-radius: 6px; background: rgba(79,195,161,.15); border-left: 3px solid #4fc3a1; color: var(--ink); display: grid; text-decoration: none; }
+.gp-session span { font-size: 11px; color: var(--ink-soft); }
+.gp-block { border-radius: 8px; padding: 6px 7px; background: var(--accent-pale); border-left: 3px solid var(--accent); display: grid; gap: 4px; }
+.gp-block.drop, .gp-tray.drop { outline: 2px dashed var(--link); }
+.gp-block.over { border-left-color: #f0788a; }
+.gp-block.clash { box-shadow: inset 0 0 0 1px #e8b75a; }
+.gp-block.missed { opacity: .6; border-left-style: dashed; }
+.gp-block.done { border-left-color: #4fc3a1; }
+.gp-time { background: none; border: 0; color: var(--ink); font: inherit; font-size: 13px; font-weight: 700; text-align: left; padding: 0; cursor: pointer; display: grid; }
+.gp-time span { font-weight: 400; font-size: 11px; color: var(--ink-soft); }
+.gp-meter { height: 4px; background: rgba(255,255,255,.08); border-radius: 2px; overflow: hidden; }
+.gp-meter div { height: 100%; background: var(--link); }
+.gp-block.over .gp-meter div { background: #f0788a; }
+.gp-fit { margin: 0; font-size: 11px; color: var(--ink-soft); }
+.gp-block.over .gp-fit:first-of-type { color: #f0788a; }
+.gp-fit.warn { color: #e8b75a; }
+.gp-chips { display: flex; flex-direction: column; gap: 4px; }
+.gp-tray .gp-chips { flex-direction: row; flex-wrap: wrap; }
+.gp-chip { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 4px; min-width: 0; background: var(--panel); border-radius: 6px; border-left: 3px solid #4fc3a1; font-size: 12px; cursor: grab; }
+.gp-chip[data-pri="High"] { border-left-color: #f0788a; }
+.gp-chip[data-pri="Medium"] { border-left-color: #e8b75a; }
+.gp-chip.selected { outline: 2px solid var(--link); }
+.gp-chip-main { flex: 1 1 100%; background: none; border: 0; color: var(--ink); font: inherit; text-align: left; padding: 4px 2px 4px 6px; cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.gp-parent { color: var(--ink-soft); }
+.gp-est { margin: 0 0 4px 6px; background: none; border: 1px solid rgba(255,255,255,.15); color: var(--link); border-radius: 10px; font-size: 11px; padding: 1px 6px; cursor: pointer; white-space: nowrap; }
+.gp-x { background: none; border: 0; color: var(--ink-soft); font-size: 16px; cursor: pointer; padding: 0 6px; }
+.gp-here { font-size: 12px; justify-self: start; }
+.gp-tray { margin-top: 12px; padding: 10px; border-radius: 10px; background: var(--header); }
+.gp-tray .gp-chip { max-width: 100%; }
+@media (max-width: 900px) { .gp-week { grid-template-columns: 1fr; } .gp-day { min-height: 0; } }
+.gp-tray .gp-chip-main { flex: 1 1 auto; }
+.gp-tray .gp-est { margin: 0 4px; }
