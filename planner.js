@@ -1,29 +1,37 @@
 // ---------- game planner ----------
-// Lives in the Hours tab under "This week". Talks to the Game Planner Apps Script inside the dashboard sheet:
+// Lives in the Planning tab under "This week". Talks to the Game Planner Apps Script inside the dashboard sheet:
 // busy times from the calendars shared with the WIPP account, the Plan tab, and pushing "WIPP work" blocks.
 const GP_URL = 'https://script.google.com/macros/s/AKfycbyKZsptQGHys5et1avXtjh4il-Q5NccANxmDh_-o9cYZokY8PGGOuhcLDHv4wXyG4iU/exec';
-
-// Work windows come from Preferences (per weekday). Returns [start, end, order]; order 0 days only take bumps
-function gpWindows(day) {
-  const w = myWindows()[parseIso(day).getDay()] || {};
-  const out = [];
-  if (w.main && w.main[0] && w.main[1] && Number(w.order)) out.push([w.main[0], w.main[1], Number(w.order)]);
-  return out;
-}
-function gpBumpWindow(day) {
-  const w = myWindows()[parseIso(day).getDay()] || {};
-  if (w.extra && w.extra[0] && w.extra[1]) return [w.extra[0], w.extra[1]];
-  if (w.main && w.main[0] && w.main[1] && !Number(w.order)) return [w.main[0], w.main[1]];
-  return null;
-}
 const GP_DEFAULT_EST = 0.5; // tasks with no estimate count as 30 minutes while planning
+const GP_TRAY_TOP = 5; // "Tasks to place" shows the next 5 by priority until "Show all"
+
+// ---------- small helpers ----------
 const gpMin = (hm) => (hm === '24:00' ? 1440 : hmToMin(hm));
-const gpHM = (m) => `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
+const gpHM = (m) => (m >= 1440 ? '24:00' : `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`);
 const gpLen = (b) => Math.max(0, gpMin(b.end) - gpMin(b.start)) / 60;
 const gpIds = (b) => split(b.task_ids);
 const gpTicket = (id) => state.data.tickets.find((t) => t.ticket_id === id);
+const gpKey = (b) => `${b.date} ${b.start}`;
+const gpSort = (g) => g.blocks.sort((x, y) => gpKey(x).localeCompare(gpKey(y)));
+const gpNowMin = () => { const d = new Date(); return Math.ceil((d.getHours() * 60 + d.getMinutes()) / 30) * 30; };
 
-// Estimates: the task's own estimate, else its open subtasks added up, else 15 minutes
+// Work windows come from Preferences. order 0 = blocked (nothing planned there automatically)
+const gpDayPref = (day) => myWindows()[parseIso(day).getDay()] || {};
+function gpMain(day) {
+  const w = gpDayPref(day);
+  return w.main && w.main[0] && w.main[1] && Number(w.order) ? [w.main[0], w.main[1], Number(w.order), !!w.flexible] : null;
+}
+function gpBumpWindow(day) {
+  const w = gpDayPref(day);
+  return Number(w.order) && w.extra && w.extra[0] && w.extra[1] ? [w.extra[0], w.extra[1]] : null;
+}
+// Is the block inside the day's work or bump window?
+function gpInHours(b) {
+  const inside = (win) => win && gpMin(b.start) >= gpMin(win[0]) && gpMin(b.end) <= gpMin(win[1]);
+  return inside(gpMain(b.date)) || inside(gpBumpWindow(b.date));
+}
+
+// Estimates: the task's own estimate, else its open subtasks added up, else 30 minutes
 function gpEst(t, seen = new Set()) {
   if (!t || seen.has(t.ticket_id)) return GP_DEFAULT_EST;
   seen.add(t.ticket_id);
@@ -50,7 +58,9 @@ function gpPri(t) {
   const pr = PRIORITY_RANK[effPriority(parent)] ?? 2;
   return left <= 2 && pr <= 1 ? Math.min(own, pr) : own;
 }
-const gpRank = (a, b) => gpPri(a) - gpPri(b)
+// Pinned projects (like WIPP General) go first among tasks of the same priority
+const gpPinned = (t) => (String((projectOf(t.project) || {}).pinned || '').toLowerCase() === 'yes' ? 0 : 1);
+const gpRank = (a, b) => gpPri(a) - gpPri(b) || gpPinned(a) - gpPinned(b)
   || String(toIso(a.due_date) || '9999').localeCompare(String(toIso(b.due_date) || '9999')) || idNum(a.ticket_id) - idNum(b.ticket_id);
 
 function gpAutoFocus(b) {
@@ -58,7 +68,7 @@ function gpAutoFocus(b) {
   if (!ts.length) return 'WIPP work';
   return ts.map((t) => `${t.ticket_id} ${t.task}`).join('; ').slice(0, 200);
 }
-const gpFocus = (b) => (b.focusCustom && b.focus ? b.focus : gpAutoFocus(b));
+const gpFocus = (b) => (b.session_id ? b.focus : b.focusCustom && b.focus ? b.focus : gpAutoFocus(b));
 
 async function gpCall(action, payload = {}) {
   if (!GP_URL) throw new Error('The Game Planner link is not set up yet');
@@ -74,11 +84,24 @@ async function gpCall(action, payload = {}) {
   return out;
 }
 
+// ---------- state, drafts, loading ----------
 function gpState(ws) {
   state.gp = state.gp || {};
   if (!state.gp[ws]) state.gp[ws] = { loaded: false, loading: false, busy: [], blocks: [], dirty: false, msg: '' };
   return state.gp[ws];
 }
+const draftKey = (ws) => `pd_plan_${state.data.user.name}_${ws}`;
+// Unsaved changes live in this browser until saved or pushed, so a refresh never loses them
+function gpChanged(ws) {
+  const g = gpState(ws);
+  g.dirty = true;
+  gpSort(g);
+  try { localStorage.setItem(draftKey(ws), JSON.stringify(g.blocks)); } catch (e) { /* private mode */ }
+  gpRerender(ws);
+}
+function gpClearDraft(ws) { try { localStorage.removeItem(draftKey(ws)); } catch (e) { /* ignore */ } }
+const gpFromServer = (b) => ({ ...b, focusCustom: !b.session_id && !!b.focus && b.focus !== gpAutoFocus(b) && b.focus !== 'WIPP work' });
+
 async function gpLoad(ws, keepBlocks = false) {
   const g = gpState(ws);
   if (g.fetching) return;
@@ -88,17 +111,22 @@ async function gpLoad(ws, keepBlocks = false) {
     const out = await gpCall('week', { week_start: ws });
     g.busy = (out.busy || []).filter((x) => !x.error);
     g.warnings = (out.busy || []).filter((x) => x.error).map((x) => x.error);
+    g.msg = '';
     if (!keepBlocks) {
-      g.blocks = (out.blocks || []).map((b) => ({ ...b, focusCustom: !!b.focus && b.focus !== gpAutoFocus(b) && b.focus !== 'WIPP work' }));
+      g.blocks = (out.blocks || []).map(gpFromServer);
       g.dirty = false;
+      let draft = null;
+      try { draft = JSON.parse(localStorage.getItem(draftKey(ws)) || 'null'); } catch (e) { draft = null; }
+      if (Array.isArray(draft)) { g.blocks = draft; g.dirty = true; g.msg = 'Restored your unsaved changes from this browser.'; }
     }
-    g.loaded = true; g.msg = '';
+    g.loaded = true;
+    gpLockSessions(ws);
   } catch (ex) { g.msg = ex.message; }
   g.loading = false; g.fetching = false;
   gpRerender(ws);
 }
 function gpRerender(ws) {
-  // Re-render the whole Hours tab so the framework's planned (hatched) time follows the plan
+  // Re-render the whole tab so the framework's planned (hatched) time follows the plan
   if (state.week === ws && route().view === 'hours') { const y = window.scrollY; render(); window.scrollTo(0, y); }
 }
 // Planned hours still ahead this week, by time type (task estimates in blocks from today on)
@@ -107,16 +135,158 @@ function gpPlannedByType(ws) {
   const out = {};
   if (!g) return out;
   const today = todayIso();
-  g.blocks.filter((b) => b.date >= today && b.status !== 'done').forEach((b) => gpIds(b).map(gpTicket).filter(Boolean).forEach((t) => {
+  g.blocks.filter((b) => b.date >= today && !b.session_id).forEach((b) => gpIds(b).map(gpTicket).filter(Boolean).forEach((t) => {
     const type = t.time_type || (projectOf(t.project) || {}).time_type || 'Billable';
     out[type] = round2((out[type] || 0) + gpEst(t));
   }));
   return out;
 }
 
+// ---------- reflow: a task that loses its block moves into the next blocks ----------
+// Tasks go into the next blocks in time order. A block that gets too full pushes its lowest-priority
+// tasks on to the following block; whatever is left at the end of the week goes back to "Tasks to place".
+function gpReflow(ws, ids, afterKey) {
+  const g = gpState(ws);
+  const today = todayIso();
+  let queue = ids.map(gpTicket).filter(Boolean);
+  const later = g.blocks.filter((b) => !b.session_id && b.date >= today && gpKey(b) > afterKey).sort((x, y) => gpKey(x).localeCompare(gpKey(y)));
+  for (const b of later) {
+    if (!queue.length) break;
+    const all = [...gpIds(b).map(gpTicket).filter(Boolean), ...queue].sort(gpRank);
+    const keep = []; const over = [];
+    let used = 0;
+    for (const t of all) {
+      const est = gpEst(t);
+      if (used + est <= gpLen(b) + 0.001) { keep.push(t); used += est; } else over.push(t);
+    }
+    b.task_ids = keep.map((t) => t.ticket_id).join(', ');
+    queue = over;
+  }
+  return queue.map((t) => t.ticket_id); // these end up in "Tasks to place"
+}
+const gpTake = (g, id) => g.blocks.forEach((b) => { b.task_ids = gpIds(b).filter((x) => x !== id).join(', '); });
+
+// ---------- finished sessions lock in their block ----------
+// A finished session replaces the plan block it overlaps (or adds one): the block takes the session's real times,
+// shows its timesheet line and links to it in the Log. Tasks still open in that block move on to the next blocks.
+function gpLockSessions(ws) {
+  const g = gpState(ws);
+  const today = todayIso();
+  const done = mySessions().filter((s) => s.date >= ws && s.date < addDays(ws, 7) && s.date <= today && s.start && s.end
+    && (s.status === 'Done' || s.status === 'Needs review'));
+  let changed = 0;
+  for (const s of done) {
+    if (g.blocks.some((b) => b.session_id === s.session_id)) continue;
+    const ss = gpMin(String(s.start).slice(0, 5)); const se = gpMin(String(s.end).slice(0, 5));
+    const day = g.blocks.filter((b) => b.date === s.date && !b.session_id);
+    const b = day.find((x) => gpMin(x.start) < se && gpMin(x.end) > ss);
+    const lockIn = { start: gpHM(ss), end: gpHM(se), session_id: s.session_id, status: 'done', focus: s.timesheet_line || `Session ${s.session_id}`, task_ids: '' };
+    if (b) {
+      const open = gpIds(b).filter((id) => gpTicket(id));
+      Object.assign(b, lockIn);
+      gpReflow(ws, open, `${s.date} ${lockIn.start}`);
+    } else {
+      g.blocks.push({ date: s.date, ...lockIn });
+    }
+    changed++;
+  }
+  if (changed) {
+    g.msg = `${plural(changed, 'finished session')} locked into the plan. Push to update your calendar.`;
+    gpChanged(ws);
+  }
+}
+
+// ---------- generating a plan ----------
+function gpFreeIn(day, win, g) {
+  const taken = [...g.busy.filter((x) => x.date === day).map((x) => [gpMin(x.start), gpMin(x.end)]),
+    ...g.blocks.filter((b) => b.date === day).map((b) => [gpMin(b.start), gpMin(b.end)])].sort((a, b) => a[0] - b[0]);
+  const nowMin = day === todayIso() ? gpNowMin() : 0;
+  let cur = Math.max(gpMin(win[0]), nowMin);
+  const end = gpMin(win[1]);
+  const out = [];
+  for (const [bs, be] of taken) {
+    if (be <= cur || bs >= end) continue;
+    if (bs > cur) out.push([cur, bs]);
+    cur = Math.max(cur, be);
+  }
+  if (cur < end) out.push([cur, end]);
+  return out.map(([s, e]) => [Math.ceil(s / 30) * 30, Math.floor(e / 30) * 30]).filter(([s, e]) => e - s >= 30);
+}
+
+function gpGenerate(ws) {
+  const g = gpState(ws);
+  const today = todayIso();
+  const set = weekSettings(ws);
+  const target = set.setUp && !set.noCap ? set.capacity : 25;
+  // Past days and finished sessions stay; time already logged counts toward the target
+  const keep = g.blocks.filter((b) => b.date < today || b.session_id);
+  g.blocks = keep;
+  const logged = ws <= today ? weekData(ws).total : 0;
+  let left = Math.max(0, target - logged) * 60;
+  const segs = [];
+  for (let i = 0; i < 7; i++) {
+    const day = addDays(ws, i);
+    const win = gpMain(day);
+    if (day < today || !win) continue;
+    gpFreeIn(day, win, g).filter(([s, e]) => e - s >= 45).forEach(([s, e]) => segs.push({ day, s, e, order: win[2] }));
+  }
+  segs.sort((a, b) => a.order - b.order || a.day.localeCompare(b.day) || a.s - b.s);
+  const blocks = [];
+  for (const seg of segs) {
+    if (left < 30) break;
+    const len = Math.min(seg.e - seg.s, Math.floor(left / 30) * 30);
+    if (len < 45) continue;
+    blocks.push({ date: seg.day, start: gpHM(seg.s), end: gpHM(seg.s + len), task_ids: '', status: 'planned', _order: seg.order });
+    left -= len;
+  }
+  blocks.sort((a, b) => gpKey(a).localeCompare(gpKey(b)));
+
+  // Fill: highest priority first, into fill-first blocks before the others, earliest first, before the due date when possible
+  const byOrder = blocks.map((b, i) => i).sort((x, y) => blocks[x]._order - blocks[y]._order || x - y);
+  const room = blocks.map((b) => gpLen(b));
+  const placed = new Set(keep.flatMap(gpIds));
+  const leftOver = [];
+  for (const t of gpCandidates().filter((x) => !placed.has(x.ticket_id)).sort(gpRank)) {
+    const due = toIso(t.due_date);
+    if (repeatState(t) && (!due || due >= addDays(ws, 7))) continue; // repeating tasks only in the week they're due
+    const est = gpEst(t);
+    const ok = (i) => !due || due < (blocks[0] || {}).date || blocks[i].date <= due;
+    let i = byOrder.find((j) => ok(j) && room[j] >= est - 0.001);
+    if (i === undefined && due) i = byOrder.find((j) => room[j] >= est - 0.001);
+    if (i === undefined) { leftOver.push(t); continue; }
+    blocks[i].task_ids = [...gpIds(blocks[i]), t.ticket_id].join(', ');
+    room[i] = round2(room[i] - est);
+  }
+  // Flexible days: High and Medium work that didn't fit can stretch those blocks by up to an hour on each side
+  const all = [...keep, ...blocks];
+  for (const t of leftOver.filter((x) => gpPri(x) <= 1)) {
+    const est = gpEst(t);
+    for (const i of byOrder) {
+      const b = blocks[i];
+      const win = gpMain(b.date);
+      if (!win || !win[3]) continue;
+      const need = Math.ceil(Math.max(0, est - room[i]) * 2) * 30;
+      const free = (s, e) => !g.busy.some((x) => x.date === b.date && gpMin(x.start) < e && gpMin(x.end) > s)
+        && !all.some((x) => x !== b && x.date === b.date && gpMin(x.start) < e && gpMin(x.end) > s);
+      const endTo = gpMin(b.end) + need;
+      const startTo = gpMin(b.start) - need;
+      if (endTo <= gpMin(win[1]) + 60 && free(gpMin(b.end), endTo)) b.end = gpHM(endTo);
+      else if (startTo >= gpMin(win[0]) - 60 && free(startTo, gpMin(b.start)) && (b.date !== today || startTo >= gpNowMin())) b.start = gpHM(startTo);
+      else continue;
+      b.task_ids = [...gpIds(b), t.ticket_id].join(', ');
+      room[i] = round2(gpLen(b) - gpBlockEst(b));
+      break;
+    }
+  }
+  blocks.forEach((b) => delete b._order);
+  g.blocks = all;
+  g.msg = `Planned ${round2(blocks.reduce((s, b) => s + gpLen(b), 0))} h toward ${round2(Math.max(0, target - logged))} h. Drag tasks and blocks around, then push.`;
+  gpChanged(ws);
+}
+
 // ---------- bump ----------
-// Bump a block: its Medium and High tasks go to that day's bump window (evening), else the next day with room;
-// Low tasks slide toward the end of the week (last day with a window, like Saturday). Blocks grow to fit.
+// Bump a block: Medium and High tasks go to that day's bump window, else the next days; Low tasks slide toward the
+// end of the week. Blocks grow to fit, past your preferred hours if they have to (flagged in yellow). Blocked days are skipped.
 function gpBump(ws, index) {
   const g = gpState(ws);
   const b = g.blocks[index];
@@ -124,159 +294,106 @@ function gpBump(ws, index) {
   const tasks = gpIds(b).map(gpTicket).filter(Boolean).sort(gpRank);
   g.blocks.splice(index, 1);
   const today = todayIso();
-  const nowMin = (() => { const d = new Date(); return Math.ceil((d.getHours() * 60 + d.getMinutes()) / 30) * 30; })();
-  const days = [...Array(7)].map((_, i) => addDays(ws, i)).filter((d) => d >= today);
+  const days = [...Array(7)].map((_, i) => addDays(ws, i)).filter((d) => d >= today && gpMain(d));
   const busyAt = (day, s, e) => g.busy.some((x) => x.date === day && gpMin(x.start) < e && gpMin(x.end) > s)
     || g.blocks.some((x) => x.date === day && gpMin(x.start) < e && gpMin(x.end) > s);
   const room = (x) => gpLen(x) - gpBlockEst(x);
-  const put = (x, t) => { x.task_ids = [...gpIds(x), t.ticket_id].join(', '); };
-  // Grow an existing block, or open one inside a window, to fit `hours` more
-  const growOrOpen = (day, win, hours) => {
+  // Fit `hours` more into a window: grow a block there, or open one; `stretch` lets it run past the window
+  const fit = (day, win, hours, stretch) => {
     if (!win) return null;
-    const ws0 = Math.max(gpMin(win[0]), day === today ? nowMin : 0);
-    const we0 = gpMin(win[1]);
-    const inWin = g.blocks.find((x) => x.date === day && gpMin(x.start) >= gpMin(win[0]) && gpMin(x.end) <= we0);
     const need = Math.ceil(hours * 2) * 30;
-    if (inWin) {
-      const want = gpMin(inWin.end) + Math.max(0, need - Math.round(room(inWin) * 60));
-      if (want <= we0 && !busyAt(day, gpMin(inWin.end), want)) { inWin.end = gpHM(Math.ceil(want / 30) * 30); return inWin; }
-      return room(inWin) * 60 >= need ? inWin : null;
+    const lo = Math.max(gpMin(win[0]) - (stretch ? 180 : 0), day === today ? gpNowMin() : 0);
+    const hi = stretch ? 1440 : gpMin(win[1]);
+    const inWin = g.blocks.filter((x) => x.date === day && !x.session_id && gpMin(x.start) < gpMin(win[1]) && gpMin(x.end) > gpMin(win[0]));
+    for (const x of inWin) {
+      if (room(x) * 60 >= need) return x;
+      const grow = need - Math.max(0, Math.round(room(x) * 60));
+      if (gpMin(x.end) + grow <= hi && !busyAt(day, gpMin(x.end), gpMin(x.end) + grow)) { x.end = gpHM(gpMin(x.end) + grow); return x; }
+      if (stretch && gpMin(x.start) - grow >= lo && !busyAt(day, gpMin(x.start) - grow, gpMin(x.start))) { x.start = gpHM(gpMin(x.start) - grow); return x; }
     }
-    for (let s = Math.ceil(ws0 / 30) * 30; s + need <= we0; s += 30) {
-      if (!busyAt(day, s, s + need)) {
-        const nb = { date: day, start: gpHM(s), end: gpHM(s + need), task_ids: '', status: 'planned' };
-        g.blocks.push(nb);
-        return nb;
-      }
+    for (let s = Math.ceil(Math.max(gpMin(win[0]) - (stretch ? 180 : 0), lo) / 30) * 30; s + need <= hi; s += 30) {
+      if (!busyAt(day, s, s + need)) { const nb = { date: day, start: gpHM(s), end: gpHM(s + need), task_ids: '', status: 'planned' }; g.blocks.push(nb); return nb; }
     }
     return null;
   };
   const leftOver = [];
   for (const t of tasks) {
     const est = gpEst(t);
-    const pri = gpPri(t);
+    const high = gpPri(t) <= 1;
+    const order = high
+      ? [b.date, ...days.filter((d) => d > b.date)] // Medium/High: tonight, then the next days
+      : [...days].reverse().filter((d) => d >= b.date); // Low: from the end of the week back
     let target = null;
-    if (pri <= 1) {
-      // Medium or High: tonight's bump window, then the next days (blocks with room, their bump window)
-      target = growOrOpen(b.date, gpBumpWindow(b.date), est);
-      for (const day of days.filter((d) => d > b.date)) {
+    for (const stretch of [false, true]) {
+      for (const day of order) {
         if (target) break;
-        target = g.blocks.find((x) => x.date === day && room(x) >= est - 0.001) || growOrOpen(day, gpBumpWindow(day), est);
+        if (!gpMain(day) && day !== b.date) continue;
+        const existing = !stretch && g.blocks.find((x) => x.date === day && !x.session_id && room(x) >= est - 0.001 && gpKey(x) > gpKey(b));
+        target = existing || (high ? fit(day, gpBumpWindow(day), est, stretch) || fit(day, gpMain(day), est, stretch)
+          : fit(day, gpMain(day), est, stretch) || fit(day, gpBumpWindow(day), est, stretch));
       }
-    } else {
-      // Low: toward the end of the week
-      for (const day of [...days].reverse()) {
-        if (target || day < b.date) break;
-        const win = gpWindows(day)[0];
-        target = g.blocks.find((x) => x.date === day && room(x) >= est - 0.001) || growOrOpen(day, win, est) || growOrOpen(day, gpBumpWindow(day), est);
-      }
+      if (target) break;
     }
-    if (target) put(target, t); else leftOver.push(t.ticket_id);
+    if (target) target.task_ids = [...gpIds(target), t.ticket_id].join(', '); else leftOver.push(t.ticket_id);
   }
-  g.blocks.sort((x, y) => (x.date + x.start).localeCompare(y.date + y.start));
-  g.dirty = true;
   g.msg = `Bumped ${clock(b.start)} to ${clock(b.end)} on ${shortDate(b.date)}${leftOver.length ? `. No room this week for ${leftOver.join(', ')}, so ${leftOver.length === 1 ? 'it is' : 'they are'} back in Tasks to place` : ''}. Push to update your calendar.`;
-  gpRerender(ws);
+  gpChanged(ws);
 }
 
-// ---------- generating a plan ----------
-function gpFree(day, busy) {
-  const taken = busy.filter((x) => x.date === day).map((x) => [gpMin(x.start), gpMin(x.end)]).sort((a, b) => a[0] - b[0]);
-  const now = new Date();
-  const nowMin = day === todayIso() ? Math.ceil((now.getHours() * 60 + now.getMinutes()) / 30) * 30 : 0;
-  const out = [];
-  for (const [s, e, kind] of gpWindows(day)) {
-    let cur = Math.max(gpMin(s), nowMin);
-    const end = gpMin(e);
-    for (const [bs, be] of taken) {
-      if (be <= cur || bs >= end) continue;
-      if (bs > cur) out.push([cur, bs, kind]);
-      cur = Math.max(cur, be);
-    }
-    if (cur < end) out.push([cur, end, kind]);
-  }
-  // Whole half hours only, and at least 45 minutes long
-  return out.map(([s, e, k]) => [Math.ceil(s / 30) * 30, Math.floor(e / 30) * 30, k]).filter(([s, e]) => e - s >= 45);
-}
-
-function gpGenerate(ws) {
+// ---------- moving tasks and blocks ----------
+function gpRemoveTask(ws, id, fromIndex) {
+  // Taking a task out of a block moves it into the next blocks (anything pushed past the week lands in Tasks to place)
   const g = gpState(ws);
-  const today = todayIso();
-  const set = weekSettings(ws);
-  const target = set.setUp && !set.noCap ? Math.max(0, set.capacity - set.frozen) : 25;
-  // Past days keep whatever was there; time already logged this week counts toward the target
-  const keep = g.blocks.filter((b) => b.date < today);
-  const logged = ws <= today ? weekData(ws).total : 0;
-  let left = Math.max(0, target - logged) * 60;
-  const segs = [];
-  for (let i = 0; i < 7; i++) {
-    const day = addDays(ws, i);
-    if (day < today) continue;
-    gpFree(day, g.busy).forEach(([s, e, kind]) => segs.push({ day, s, e, kind }));
-  }
-  // Fill-first days before fill-second, then fill-last; within the same order, earliest first
-  segs.sort((a, b) => a.kind - b.kind || a.day.localeCompare(b.day) || a.s - b.s);
-  const blocks = [];
-  for (const seg of segs) {
-    if (left < 30) break;
-    const len = Math.min(seg.e - seg.s, Math.floor(left / 30) * 30);
-    if (len < 45 && seg.e - seg.s >= 45) continue;
-    blocks.push({ date: seg.day, start: gpHM(seg.s), end: gpHM(seg.s + len), task_ids: '', status: 'planned', _order: seg.kind });
-    left -= len;
-  }
-  blocks.sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
-
-  // Fill blocks with tasks: highest priority first, into fill-first blocks (weekday mornings) before the others,
-  // earliest first within the same order, and before the task's due date when possible
-  const byOrder = blocks.map((b, i) => i).sort((x, y) => blocks[x]._order - blocks[y]._order || x - y);
-  const room = blocks.map((b) => gpLen(b));
-  const placed = new Set(keep.flatMap(gpIds));
-  for (const t of gpCandidates().filter((x) => !placed.has(x.ticket_id)).sort(gpRank)) {
-    const due = toIso(t.due_date);
-    if (repeatState(t) && (!due || due >= addDays(ws, 7))) continue; // repeating tasks only in the week they're due
-    const est = gpEst(t);
-    // Overdue or due before the first block: as soon as possible
-    const ok = (i) => !due || due < (blocks[0] || {}).date || blocks[i].date <= due;
-    // Only where it fits; anything that doesn't stays in "Tasks to place"
-    let i = byOrder.find((j) => ok(j) && room[j] >= est - 0.001);
-    if (i === undefined && due) i = byOrder.find((j) => room[j] >= est - 0.001);
-    if (i === undefined) continue;
-    blocks[i].task_ids = [...gpIds(blocks[i]), t.ticket_id].join(', ');
-    room[i] = round2(room[i] - est);
-  }
-  blocks.forEach((b) => delete b._order);
-  g.blocks = [...keep, ...blocks];
-  g.dirty = true;
-  g.msg = `Planned ${round2(blocks.reduce((s, b) => s + gpLen(b), 0))} h toward ${round2(Math.max(0, target - logged))} h. Drag tasks around, then push.`;
+  const from = g.blocks[fromIndex];
+  gpTake(g, id);
+  const back = gpReflow(ws, [id], from ? gpKey(from) : '');
+  g.sel = null;
+  g.msg = back.length ? `${back.join(', ')} went back to Tasks to place` : `${id} moved to the next block with room`;
+  gpChanged(ws);
 }
-
-// ---------- moving tasks ----------
 function gpMove(ws, id, toIndex) {
   const g = gpState(ws);
-  g.blocks.forEach((b) => { b.task_ids = gpIds(b).filter((x) => x !== id).join(', '); });
+  gpTake(g, id);
   if (toIndex !== null && toIndex !== undefined && g.blocks[toIndex]) g.blocks[toIndex].task_ids = [...gpIds(g.blocks[toIndex]), id].join(', ');
   g.sel = null;
-  g.dirty = true;
-  gpRerender(ws);
+  gpChanged(ws);
+}
+// Dropping on an open slot: a block moves there (keeping its length); a task opens a new block sized to it
+function gpDropOnSlot(ws, payload, day, startMin) {
+  const g = gpState(ws);
+  if (payload.startsWith('block:')) {
+    const b = g.blocks[Number(payload.slice(6))];
+    if (!b || b.session_id) return;
+    const len = gpMin(b.end) - gpMin(b.start);
+    Object.assign(b, { date: day, start: gpHM(startMin), end: gpHM(Math.min(1440, startMin + len)) });
+  } else {
+    const t = gpTicket(payload);
+    if (!t) return;
+    gpTake(g, payload);
+    const len = Math.max(30, Math.ceil(gpEst(t) * 2) * 30);
+    g.blocks.push({ date: day, start: gpHM(startMin), end: gpHM(Math.min(1440, startMin + len)), task_ids: payload, status: 'planned' });
+  }
+  g.sel = null;
+  gpChanged(ws);
 }
 
 function gpChip(ws, t, from) {
   const g = gpState(ws);
   const est = gpEst(t);
   const chip = el('div', { class: `gp-chip${g.sel === t.ticket_id ? ' selected' : ''}`, draggable: 'true', 'data-pri': effPriority(t),
-    title: 'Drag to a block, or tap to pick it up' },
+    title: 'Drag to a block or an open slot, or tap to pick it up' },
     el('button', { type: 'button', class: 'gp-chip-main', onclick: () => { g.sel = g.sel === t.ticket_id ? null : t.ticket_id; gpRerender(ws); } },
       el('strong', {}, t.ticket_id), ` ${t.task}`,
       t.parent_ticket && gpTicket(t.parent_ticket) ? el('span', { class: 'gp-parent' }, ` (${t.parent_ticket})`) : null),
     el('button', { type: 'button', class: 'gp-est', title: 'Change the estimate', onclick: () => gpEditEst(ws, t) }, fmtMins(est * 60)),
-    from !== null ? el('button', { type: 'button', class: 'gp-x', 'aria-label': `Take ${t.ticket_id} out of this block`, onclick: () => gpMove(ws, t.ticket_id, null) }, '×') : null);
-  chip.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', t.ticket_id); e.dataTransfer.effectAllowed = 'move'; });
+    from !== null ? el('button', { type: 'button', class: 'gp-x', 'aria-label': `Move ${t.ticket_id} to the next block`, title: 'Move to the next block', onclick: () => gpRemoveTask(ws, t.ticket_id, from) }, '×') : null);
+  chip.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', t.ticket_id); e.dataTransfer.effectAllowed = 'move'; e.stopPropagation(); });
   return chip;
 }
-function gpDropTarget(node, ws, index) {
+function gpDropTarget(node, onDrop) {
   node.addEventListener('dragover', (e) => { e.preventDefault(); node.classList.add('drop'); });
   node.addEventListener('dragleave', () => node.classList.remove('drop'));
-  node.addEventListener('drop', (e) => { e.preventDefault(); node.classList.remove('drop'); const id = e.dataTransfer.getData('text/plain'); if (id) gpMove(ws, id, index); });
+  node.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); node.classList.remove('drop'); const v = e.dataTransfer.getData('text/plain'); if (v) onDrop(v); });
 }
 
 function gpEditEst(ws, t) {
@@ -303,28 +420,35 @@ function gpEditBlock(ws, index) {
     field('Focus', el('textarea', { name: 'focus', rows: 2, placeholder: gpAutoFocus(b) }, b.focusCustom ? b.focus : ''),
       'Shows on the calendar block. Leave blank to list its tasks'),
     index !== null ? el('button', { type: 'button', class: 'link danger', onclick: () => {
-      g.blocks.splice(index, 1); g.dirty = true; $('dialog').close(); gpRerender(ws);
+      // Removing a block moves its tasks into the next blocks
+      const ids = gpIds(b);
+      g.blocks.splice(index, 1);
+      const back = gpReflow(ws, ids, gpKey(b));
+      g.msg = ids.length ? `Block removed. Its tasks moved into the next blocks${back.length ? `; ${back.join(', ')} went back to Tasks to place` : ''}.` : 'Block removed.';
+      $('dialog').close();
+      gpChanged(ws);
     } }, 'Remove this block') : null,
   ], async (v) => {
     if (gpMin(v.end) <= gpMin(v.start)) throw new Error('End has to be after start');
     const nb = { ...b, date: v.date, start: v.start, end: v.end, focus: v.focus.trim(), focusCustom: !!v.focus.trim() };
     if (index === null) g.blocks.push({ ...nb, status: 'planned' }); else g.blocks[index] = nb;
-    g.blocks.sort((x, y) => (x.date + x.start).localeCompare(y.date + y.start));
-    g.dirty = true;
+    gpChanged(ws);
   }, index === null ? 'Add block' : 'Save block');
 }
 
 const gpPayload = (g) => g.blocks.map((b) => ({ block_id: b.block_id || '', date: b.date, start: b.start, end: b.end,
-  focus: gpFocus(b), task_ids: gpIds(b).join(', '), est_hours: String(gpBlockEst(b)), status: b.status || 'planned' }));
+  focus: gpFocus(b), task_ids: gpIds(b).join(', '), est_hours: String(gpBlockEst(b)), status: b.session_id ? 'done' : (b.status || 'planned'),
+  session_id: b.session_id || '' }));
 
 async function gpSave(ws, push) {
   const g = gpState(ws);
   g.msg = push ? 'Pushing to your calendar…' : 'Saving…'; gpRerender(ws);
   try {
     const out = await gpCall(push ? 'push' : 'save', { week_start: ws, blocks: gpPayload(g) });
-    g.blocks = (out.blocks || []).filter((b) => b.status !== 'removed').map((b) => ({ ...b, focusCustom: !!b.focus && b.focus !== gpAutoFocus(b) && b.focus !== 'WIPP work' }));
+    g.blocks = (out.blocks || []).filter((b) => b.status !== 'removed').map(gpFromServer);
     g.dirty = false;
-    g.msg = push ? `Calendar updated: ${out.created} added, ${out.updated} updated, ${out.removed} removed${out.past ? `, ${out.past} past blocks set to what actually happened` : ''}` : 'Saved';
+    gpClearDraft(ws);
+    g.msg = push ? `Calendar updated: ${out.created} added, ${out.updated} updated, ${out.removed} removed` : 'Saved';
   } catch (ex) { g.msg = ex.message; }
   gpRerender(ws);
 }
@@ -332,19 +456,17 @@ async function gpSave(ws, push) {
 // ---------- the panel ----------
 function gamePlanPanel(ws) {
   const g = gpState(ws);
-  const head = el('div', { class: 'projects-head' }, el('h3', {}, 'Game plan'));
-  if (!GP_URL) {
-    return el('div', { class: 'panel', id: 'game-plan' }, head,
-      el('p', { class: 'meter-empty' }, 'Waiting on the Game Planner script. Once it is deployed, this is where next week gets planned and pushed to your calendar.'));
-  }
+  let open = true;
+  try { open = localStorage.getItem('pd_gp_open') !== 'no'; } catch (e) { /* ignore */ }
   if (!g.loaded && !g.loading && !g.msg) { g.loading = true; setTimeout(() => gpLoad(ws), 0); }
   const today = todayIso();
   const days = [...Array(7)].map((_, i) => addDays(ws, i));
   const planned = round2(g.blocks.reduce((s, b) => s + gpLen(b), 0));
   const set = weekSettings(ws);
-  const target = set.setUp && !set.noCap ? Math.max(0, set.capacity - set.frozen) : null;
+  const target = set.setUp && !set.noCap ? set.capacity : null;
   const placed = new Set(g.blocks.flatMap(gpIds));
-  const sessions = mySessions().filter((s) => s.date >= ws && s.date < addDays(ws, 7) && s.start);
+  const lockedSessions = new Set(g.blocks.map((b) => b.session_id).filter(Boolean));
+  const sessions = mySessions().filter((s) => s.date >= ws && s.date < addDays(ws, 7) && s.start && !lockedSessions.has(s.session_id));
 
   const overlaps = (b) => g.busy.some((x) => x.date === b.date && gpMin(x.start) < gpMin(b.end) && gpMin(x.end) > gpMin(b.start));
   const dayCol = (day) => {
@@ -353,48 +475,69 @@ function gamePlanPanel(ws) {
       `${clock(x.start)} to ${x.end === '24:00' ? 'midnight' : clock(x.end)}`, el('span', {}, x.source && x.source !== 'Personal' ? x.source : 'Busy')) }));
     sessions.filter((s) => s.date === day).forEach((s) => items.push({ at: s.start, node: el('a', { class: 'gp-session', href: `#log/${s.session_id}` },
       `Session ${clock(s.start)}${s.end ? ` to ${clock(s.end)}` : ''}`, el('span', {}, s.hours ? `${s.hours} h worked` : s.status)) }));
+    // Open time inside the day's windows: drop a block or a task here
+    if (day >= today) {
+      [gpMain(day), gpBumpWindow(day)].filter(Boolean).forEach((win) => gpFreeIn(day, win, g).forEach(([s, e]) => {
+        const slot = el('div', { class: `gp-slot${g.sel ? ' armed' : ''}`, title: 'Drop a block or task here' },
+          `Open ${clock(gpHM(s))} to ${clock(gpHM(e))}`,
+          g.sel ? el('button', { type: 'button', class: 'link', onclick: () => gpDropOnSlot(ws, g.sel, day, s) }, `Put ${g.sel} here`) : null);
+        gpDropTarget(slot, (v) => gpDropOnSlot(ws, v, day, s));
+        items.push({ at: gpHM(s), node: slot });
+      }));
+    }
     g.blocks.forEach((b, i) => {
       if (b.date !== day) return;
+      if (b.session_id) {
+        items.push({ at: b.start, node: el('div', { class: 'gp-block done' },
+          el('span', { class: 'gp-time' }, `${clock(b.start)} to ${clock(b.end)}`, el('span', {}, `Done, ${fmtMins(gpLen(b) * 60)}`)),
+          el('p', { class: 'gp-fit' }, b.focus || ''),
+          el('a', { class: 'link gp-here', href: `#log/${b.session_id}` }, `Open ${b.session_id} in the Log`)) });
+        return;
+      }
       const len = gpLen(b);
       const est = gpBlockEst(b);
       const over = est > len + 0.01;
-      const card = el('div', { class: `gp-block${over ? ' over' : ''}${overlaps(b) ? ' clash' : ''}${b.status === 'missed' ? ' missed' : ''}${b.status === 'done' ? ' done' : ''}` },
-        el('button', { type: 'button', class: 'gp-time', onclick: () => gpEditBlock(ws, i) }, `${clock(b.start)} to ${clock(b.end)}`,
-          el('span', {}, b.status === 'done' ? 'done' : b.status === 'missed' ? 'no session' : `${fmtMins(len * 60)}`)),
+      const outside = !gpInHours(b);
+      const card = el('div', { class: `gp-block${over ? ' over' : ''}${overlaps(b) ? ' clash' : ''}${b.status === 'missed' ? ' missed' : ''}`, draggable: 'true' },
+        el('button', { type: 'button', class: 'gp-time', title: 'Drag to an open slot to move it, or click to edit', onclick: () => gpEditBlock(ws, i) }, `${clock(b.start)} to ${clock(b.end)}`,
+          el('span', {}, b.status === 'missed' ? 'no session' : `${fmtMins(len * 60)}`)),
         el('div', { class: 'gp-meter' }, el('div', { style: `width: ${Math.min(100, len ? (est / len) * 100 : 0)}%` })),
         el('p', { class: 'gp-fit' }, over ? `Tasks add up to ${fmtMins(est * 60)}, longer than this block` : `${fmtMins(est * 60)} of tasks planned`),
         overlaps(b) ? el('p', { class: 'gp-fit warn' }, 'Overlaps a busy time') : null,
+        outside ? el('p', { class: 'gp-fit warn' }, 'Extends outside your preferred working hours') : null,
         el('div', { class: 'gp-chips' }, gpIds(b).map(gpTicket).filter(Boolean).map((t) => gpChip(ws, t, i))),
-        b.date >= today && b.status !== 'done' ? el('button', { type: 'button', class: 'link gp-bump', title: 'Move this block\'s work later in the week', onclick: () => gpBump(ws, i) }, 'Bump it') : null,
-        g.sel && !gpIds(b).includes(g.sel) ? el('button', { type: 'button', class: 'link gp-here', onclick: () => gpMove(ws, g.sel, i) }, `Move ${g.sel} here`) : null);
-      gpDropTarget(card, ws, i);
+        g.sel && !gpIds(b).includes(g.sel) ? el('button', { type: 'button', class: 'link gp-here', onclick: () => gpMove(ws, g.sel, i) }, `Move ${g.sel} here`) : null,
+        b.date >= today ? el('button', { type: 'button', class: 'link gp-bump', title: 'Move this block\'s work later in the week', onclick: () => gpBump(ws, i) }, 'Bump it') : null);
+      card.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', `block:${i}`); e.dataTransfer.effectAllowed = 'move'; });
+      gpDropTarget(card, (v) => { if (!v.startsWith('block:')) gpMove(ws, v, i); });
       items.push({ at: b.start, node: card });
     });
     items.sort((a, b) => String(a.at).localeCompare(String(b.at)));
     const dayPlanned = round2(g.blocks.filter((b) => b.date === day).reduce((s, b) => s + gpLen(b), 0));
     return el('div', { class: `gp-day${day === today ? ' today' : ''}${day < today ? ' past' : ''}` },
       el('div', { class: 'gp-day-head' }, el('strong', {}, parseIso(day).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })),
-        el('span', {}, dayPlanned ? `${dayPlanned} h` : '')),
+        el('span', {}, dayPlanned ? `${dayPlanned} h` : !gpMain(day) ? 'Off' : '')),
       ...items.map((x) => x.node));
   };
 
-  // Tasks not in any block, grouped under their parent
+  // Tasks not in any block: the next 5 by priority, or all of them
   const loose = gpCandidates().filter((t) => !placed.has(t.ticket_id)).sort(gpRank);
+  const shown = g.trayAll ? loose : loose.slice(0, GP_TRAY_TOP);
   const tray = el('div', { class: 'gp-tray' },
-    el('div', { class: 'projects-head' }, el('strong', {}, `Tasks to place (${loose.length})`),
-      g.sel ? el('button', { type: 'button', class: 'link', onclick: () => gpMove(ws, g.sel, null) }, `Take ${g.sel} out of its block`) : null),
-    el('p', { class: 'field-hint' }, 'Drag a task onto a block, or tap it and then tap "Move here". Tap the time on a task to change its estimate. No estimate counts as 30 min'),
-    el('div', { class: 'gp-chips' }, loose.map((t) => gpChip(ws, t, null))));
-  gpDropTarget(tray, ws, null);
+    el('div', { class: 'projects-head' }, el('strong', {}, g.trayAll ? `Tasks to place (${loose.length})` : `Next up to place (${shown.length} of ${loose.length})`),
+      loose.length > GP_TRAY_TOP ? el('button', { type: 'button', class: 'link', onclick: () => { g.trayAll = !g.trayAll; gpRerender(ws); } }, g.trayAll ? 'Show the next 5' : 'Show all') : null),
+    el('p', { class: 'field-hint' }, 'Drag a task onto a block or an open slot, or tap it and then tap where it goes. Drag a block onto an open slot to move it. Tap a task\'s time to change its estimate'),
+    el('div', { class: 'gp-chips' }, shown.map((t) => gpChip(ws, t, null))));
+  gpDropTarget(tray, (v) => { if (!v.startsWith('block:')) gpMove(ws, v, null); });
 
   const pastWeek = addDays(ws, 6) < today;
-  return el('div', { class: 'panel', id: 'game-plan' },
-    el('div', { class: 'projects-head' }, el('h3', {}, 'Game plan'),
+  const box = el('details', { class: 'panel gp-panel', id: 'game-plan', open: open || null },
+    el('summary', { class: 'projects-head' }, el('h3', {}, 'Game plan'),
       el('span', { class: 'gp-total' }, `${planned} h planned${target !== null ? ` of ${target} h` : ''}${g.dirty ? ', not saved yet' : ''}`)),
     el('div', { class: 'card-actions gp-actions' },
       !pastWeek ? el('button', { type: 'button', class: 'top-btn solid', disabled: g.loading || null, onclick: () => {
-        if (g.blocks.some((b) => b.date >= today) && !window.confirm('Replace the plan for the rest of this week with a fresh one?')) return;
-        gpGenerate(ws); gpRerender(ws);
+        if (g.blocks.some((b) => b.date >= today && !b.session_id) && !window.confirm('Replace the plan for the rest of this week with a fresh one?')) return;
+        gpGenerate(ws);
       } }, g.blocks.length ? 'Regenerate game plan' : 'Generate game plan') : null,
       el('button', { type: 'button', class: 'top-btn', disabled: g.loading || null, onclick: () => gpLoad(ws, true) }, 'Refresh busy times'),
       el('button', { type: 'button', class: 'top-btn', onclick: () => gpEditBlock(ws, null) }, 'Add a block'),
@@ -404,4 +547,6 @@ function gamePlanPanel(ws) {
     (g.warnings || []).length ? el('p', { class: 'form-warn' }, g.warnings.join('. ')) : null,
     el('div', { class: 'gp-week' }, days.map(dayCol)),
     tray);
+  box.addEventListener('toggle', () => { try { localStorage.setItem('pd_gp_open', box.open ? 'yes' : 'no'); } catch (e) { /* ignore */ } });
+  return box;
 }

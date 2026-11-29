@@ -595,3 +595,13 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 .fw-plan { position: absolute; top: 3px; bottom: 3px; border-radius: 4px; background: repeating-linear-gradient(45deg, var(--type), var(--type) 3px, transparent 3px, transparent 7px); opacity: .55; }
 .pref-fw, .pref-day { border-left: 3px solid var(--accent); padding: 2px 0 4px 12px; margin: 6px 0; }
 .pref-day .row { gap: 8px; }
+
+.gp-panel > summary { list-style: none; cursor: pointer; }
+.gp-panel > summary::-webkit-details-marker { display: none; }
+.gp-panel > summary h3::after { content: ' ▾'; color: var(--ink-soft); font-size: 14px; }
+.gp-panel:not([open]) > summary h3::after { content: ' ▸'; }
+.gp-slot { font-size: 11px; padding: 4px 7px; border-radius: 6px; border: 1px dashed rgba(255,255,255,.18); color: var(--ink-soft); display: grid; gap: 2px; }
+.gp-slot.armed { border-color: var(--link); color: var(--ink); }
+.gp-slot.drop { outline: 2px dashed var(--link); }
+.gp-block[draggable="true"] .gp-time { cursor: grab; }
+.gp-block.done { background: rgba(79,195,161,.12); }
