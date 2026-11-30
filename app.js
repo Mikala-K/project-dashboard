@@ -1244,6 +1244,7 @@ function renderSessionBar() {
     parts.push(el('div', { class: `session-now${paused ? ' paused' : ''}` },
       el('span', { class: 'session-dot', 'aria-hidden': 'true' }),
       el('span', {}, paused ? `Paused at ${clock(String(s.paused_at).slice(11))}` : `Working since ${clock(s.start)}`),
+      el('button', { type: 'button', class: 'link session-edit', title: 'Change when this session started', onclick: () => openAdjustStart(s) }, 'Edit start'),
       el('strong', {}, fmtMins(sessionMinutes(s))),
       done ? el('span', { class: 'session-count' }, `${plural(done, 'task')} checked off`) : null,
       el('span', { class: 'session-actions' },
@@ -1259,6 +1260,34 @@ function renderSessionBar() {
   }
   bar.hidden = !parts.length;
   bar.replaceChildren(el('div', { class: 'session-inner' }, parts));
+}
+
+// Started the timer late: move the running session's start, or snap it to a planned block's start
+function openAdjustStart(s) {
+  const start = el('input', { type: 'time', name: 'start', value: String(s.start).slice(0, 5), required: true });
+  const snaps = el('div', { class: 'snap-row' });
+  const toM = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
+  const nowM = () => new Date().getHours() * 60 + new Date().getMinutes();
+  const fill = () => {
+    const blocks = typeof gpOpenBlocksOn === 'function' ? gpOpenBlocksOn(s.date) : null;
+    if (!blocks) return false;
+    // Blocks that have already started today, most recent first
+    const pick = blocks.filter((b) => toM(b.start) <= nowM() && b.start !== String(s.start).slice(0, 5))
+      .sort((a, b) => toM(b.start) - toM(a.start)).slice(0, 3);
+    snaps.replaceChildren(...pick.map((b) => el('button', { type: 'button', class: 'top-btn snap-btn',
+      onclick: () => { start.value = b.start; } }, `Snap to planned start (${clock(b.start)})`)));
+    return true;
+  };
+  if (!fill() && typeof gpLoad === 'function') gpLoad(mondayOf(s.date)).then(fill).catch(() => {});
+  showDialog('Edit session start', [
+    field('Started at', start, 'The timer counts from this time. Breaks stay as they are.'),
+    snaps,
+  ], async (v) => {
+    if (s.date === todayIso() && toM(v.start) > nowM()) throw new Error('Start can\'t be later than now');
+    await post('session', { action: 'adjust_start', start: v.start });
+    status('Session start updated');
+    setTimeout(() => status(''), 1500);
+  }, 'Save start');
 }
 
 async function sessionAction(action) {

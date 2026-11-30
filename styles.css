@@ -390,6 +390,9 @@ a.link { text-decoration: none; }
 @media (prefers-reduced-motion: reduce) { .session-dot { animation: none; } }
 .session-count { color: var(--ink-soft); font-size: 14px; }
 .session-actions { display: flex; gap: 8px; margin-left: auto; }
+.session-now .session-edit { font-size: 13px; }
+.snap-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; }
+.snap-row:empty { display: none; }
 .session-actions .top-btn { color: var(--ink); }
 .session-review { display: flex; gap: 10px; align-items: center; font-size: 14px; color: var(--medium); }
 .pause-picks { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
