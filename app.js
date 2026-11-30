@@ -676,7 +676,7 @@ function logList(entries, showProject) {
 function logItem(l, showProject) {
   return el('li', { class: 'log-item' },
     el('div', { class: 'log-head' },
-      el('strong', {}, l.source === 'Calendar' ? `MEETING: ${l.task}` : [l.ticket_id, l.task].filter(Boolean).join(' ')),
+      el('strong', {}, l.source === 'Calendar' ? `MEETING: ${l.task}` : [l.ticket_id, l.task].filter(Boolean).join(' ') + (l.source === 'Partial' ? ' (progress)' : '')),
       el('span', {}, [l.completed_at, l.completed_by, l.actual_hours ? `${l.actual_hours} h` : ''].filter(Boolean).join(', '))),
     el('div', { class: 'type-chips' },
       el('span', { class: 'type-chip', 'data-type': typeOf(l) }, typeOf(l)),

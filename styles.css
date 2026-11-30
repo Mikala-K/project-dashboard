@@ -618,3 +618,4 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 .bill-editing .bill-list select { max-width: 140px; }
 .bill-note { color: var(--ink-soft); font-size: 13px; }
 .bill-editing .bill-list li > span:first-child { flex: 1; }
+.gp-chip-actions { flex: 1 1 100%; display: flex; gap: 12px; padding: 0 6px 4px; font-size: 12px; }

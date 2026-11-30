@@ -394,10 +394,39 @@ function gpChip(ws, t, from) {
       el('strong', {}, t.ticket_id), ` ${t.task}`,
       t.parent_ticket && gpTicket(t.parent_ticket) ? el('span', { class: 'gp-parent' }, ` (${t.parent_ticket})`) : null),
     el('button', { type: 'button', class: 'gp-est', title: 'Change the estimate', onclick: () => gpEditEst(ws, t) }, fmtMins(est * 60)),
-    from !== null ? el('button', { type: 'button', class: 'gp-x', 'aria-label': `Move ${t.ticket_id} to the next block`, title: 'Move to the next block', onclick: () => gpRemoveTask(ws, t.ticket_id, from) }, '×') : null);
+    from !== null ? el('button', { type: 'button', class: 'gp-x', 'aria-label': `Move ${t.ticket_id} to the next block`, title: 'Move to the next block', onclick: () => gpRemoveTask(ws, t.ticket_id, from) }, '×') : null,
+    // Picked up: quick actions to open the task, or log progress and split off the rest
+    g.sel === t.ticket_id ? el('div', { class: 'gp-chip-actions' },
+      el('button', { type: 'button', class: 'link', onclick: () => openTask({ task: t }) }, 'Edit task'),
+      from !== null ? el('button', { type: 'button', class: 'link', onclick: () => gpSplit(ws, t, from) }, 'Split') : null) : null);
+  // Double-click opens the task itself
+  chip.querySelector('.gp-chip-main').addEventListener('dblclick', (e) => { e.preventDefault(); g.sel = null; openTask({ task: t }); });
   chip.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', t.ticket_id); e.dataTransfer.effectAllowed = 'move'; e.stopPropagation(); });
   return chip;
 }
+// Split: log the time spent so far on a task that isn't finished, set a new estimate for what's left,
+// and bump the rest into the next block
+function gpSplit(ws, t, fromIndex) {
+  const g = gpState(ws);
+  const b = g.blocks[fromIndex];
+  showDialog(`Split ${t.ticket_id}`, [
+    el('p', { class: 'form-sub' }, t.task),
+    el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Time spent so far (saved to this session)'), timeStepper('hours', gpEst(t))),
+    field('What you got done', el('textarea', { name: 'note', rows: 2, placeholder: 'Progress, not finished yet' })),
+    el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Time still needed'), timeStepper('est_hours', GP_DEFAULT_EST)),
+    el('p', { class: 'field-hint' }, 'The task stays open with the new estimate and moves to the next block. The time spent shows in the Log as progress on this task'),
+  ], async (v) => {
+    if (!(Number(v.hours) > 0)) throw new Error('Time spent has to be more than 0');
+    // Today's work is stamped now; a block on another day is stamped at its end
+    const at = b && b.date !== todayIso() ? `${b.date} ${b.end === '24:00' ? '23:59' : b.end}` : '';
+    await post('session', { action: 'log_work', ticket_id: t.ticket_id, hours: v.hours, est_hours: v.est_hours, note: v.note || '', at });
+    t.est_hours = v.est_hours;
+    g.sel = null;
+    gpRemoveTask(ws, t.ticket_id, fromIndex);
+    g.msg = `Logged ${fmtMins(Number(v.hours) * 60)} on ${t.ticket_id} and bumped the rest (${fmtMins(Number(v.est_hours) * 60)}) to the next block. ${g.msg}`;
+  }, 'Save and bump');
+}
+
 function gpDropTarget(node, onDrop) {
   node.addEventListener('dragover', (e) => { e.preventDefault(); node.classList.add('drop'); });
   node.addEventListener('dragleave', () => node.classList.remove('drop'));
@@ -420,7 +449,7 @@ function gpEditEst(ws, t) {
 function gpLooseTasks(ws, day) {
   const me = state.data.user.name;
   const gap = (l) => Math.abs(parseIso(logDay(l)) - parseIso(day));
-  return state.data.log.filter((l) => l.completed_by === me && l.source === 'Task' && !l.session_id
+  return state.data.log.filter((l) => l.completed_by === me && (l.source === 'Task' || l.source === 'Partial') && !l.session_id
     && logDay(l) >= ws && logDay(l) < addDays(ws, 7)).sort((a, b) => gap(a) - gap(b) || String(a.completed_at).localeCompare(String(b.completed_at)));
 }
 
@@ -559,7 +588,8 @@ function gamePlanPanel(ws) {
       const len = gpLen(b);
       const est = gpBlockEst(b);
       const over = est > len + 0.01;
-      const outside = !gpPast(b) && !gpInHours(b);
+      // Only flag hours outside the window on days that aren't marked Flexible
+      const outside = !gpPast(b) && !gpInHours(b) && !(gpMain(b.date) || [])[3];
       const card = el('div', { class: `gp-block${over ? ' over' : ''}${overlaps(b) ? ' clash' : ''}${b.status === 'missed' ? ' missed' : ''}`, draggable: 'true' },
         el('button', { type: 'button', class: 'gp-time', title: 'Drag to an open slot to move it, or click to edit', onclick: () => gpEditBlock(ws, i) }, `${clock(b.start)} to ${clock(b.end)}`,
           el('span', {}, b.status === 'missed' ? 'no session' : `${fmtMins(len * 60)}`)),
