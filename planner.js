@@ -51,8 +51,10 @@ function gpEst(t, seen = new Set()) {
   const subs = subtasksOf(t).filter((k) => k.status !== 'Done');
   return subs.length ? round2(subs.reduce((s, k) => s + gpEst(k, seen), 0)) : GP_DEFAULT_EST;
 }
+// Progress logged with Split stays in its block as the Log entry's id (L-xxx), next to the rest of the task elsewhere
+const gpPiece = (id) => /^L-/.test(id) && state.data.log.find((l) => l.log_id === id);
 const gpBlockEst = (b) => round2(gpIds(b).reduce((s, id) => {
-  const done = gpDoneLog(id, b);
+  const done = gpPiece(id) || gpDoneLog(id, b);
   return s + (done ? Number(done.actual_hours) || 0 : gpEst(gpTicket(id)));
 }, 0));
 
@@ -198,10 +200,10 @@ function gpReflow(ws, ids, afterKey) {
   const later = g.blocks.filter((b) => !b.session_id && b.date >= today && gpKey(b) > afterKey).sort((x, y) => gpKey(x).localeCompare(gpKey(y)));
   for (const b of later) {
     if (!queue.length) break;
-    const doneIds = gpIds(b).filter((id) => gpDoneLog(id, b));
+    const doneIds = gpIds(b).filter((id) => /^L-/.test(id) || gpDoneLog(id, b));
     const all = [...gpIds(b).filter((id) => !doneIds.includes(id)).map(gpTicket).filter(Boolean), ...queue].sort(gpRank);
     const keep = []; const over = [];
-    let used = doneIds.reduce((s, id) => s + (Number(gpDoneLog(id, b).actual_hours) || 0), 0);
+    let used = doneIds.reduce((s, id) => s + (Number((gpPiece(id) || gpDoneLog(id, b) || {}).actual_hours) || 0), 0);
     for (const t of all) {
       const est = gpEst(t);
       if (used + est <= gpLen(b) + 0.001) { keep.push(t); used += est; } else over.push(t);
@@ -457,16 +459,21 @@ function gpSplit(ws, t, fromIndex) {
     el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Time spent so far (saved to this session)'), timeStepper('hours', gpEst(t))),
     field('What you got done', el('textarea', { name: 'note', rows: 2, placeholder: 'Progress, not finished yet' })),
     el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Time still needed'), timeStepper('est_hours', GP_DEFAULT_EST)),
-    el('p', { class: 'field-hint' }, 'The task stays open with the new estimate and moves to the next block. The time spent shows in the Log as progress on this task'),
+    el('p', { class: 'field-hint' }, 'The time spent stays in this block as progress (and in the Log). The task stays open with the new estimate, and the rest shows up in the next block'),
   ], async (v) => {
     if (!(Number(v.hours) > 0)) throw new Error('Time spent has to be more than 0');
     // Today's work is stamped now; a block on another day is stamped at its end
     const at = b && b.date !== todayIso() ? `${b.date} ${b.end === '24:00' ? '23:59' : b.end}` : '';
-    await post('session', { action: 'log_work', ticket_id: t.ticket_id, hours: v.hours, est_hours: v.est_hours, note: v.note || '', at });
+    const out = await post('session', { action: 'log_work', ticket_id: t.ticket_id, hours: v.hours, est_hours: v.est_hours, note: v.note || '', at });
+    const logId = (((out.result || out).log) || {}).log_id;
     t.est_hours = v.est_hours;
     g.sel = null;
-    gpRemoveTask(ws, t.ticket_id, fromIndex);
-    g.msg = `Logged ${fmtMins(Number(v.hours) * 60)} on ${t.ticket_id} and bumped the rest (${fmtMins(Number(v.est_hours) * 60)}) to the next block. ${g.msg}`;
+    // The logged piece stays in this block; the rest of the task moves on to the next block
+    if (b && logId) b.task_ids = gpIds(b).map((x) => (x === t.ticket_id ? logId : x)).join(', ');
+    else gpTake(g, t.ticket_id);
+    const back = gpReflow(ws, [t.ticket_id], b ? gpKey(b) : '');
+    g.msg = `Logged ${fmtMins(Number(v.hours) * 60)} on ${t.ticket_id} here; the rest (${fmtMins(Number(v.est_hours) * 60)}) ${back.length ? 'went back to Tasks to place' : 'moved to the next block'}.`;
+    gpChanged(ws);
   }, 'Save and bump');
 }
 
@@ -641,6 +648,13 @@ function gamePlanPanel(ws) {
         overlaps(b) ? el('p', { class: 'gp-fit warn' }, 'Overlaps a busy time') : null,
         outside ? el('p', { class: 'gp-fit warn' }, 'Extends outside your preferred working hours') : null,
         el('div', { class: 'gp-chips' }, gpIds(b).map((id) => {
+          const piece = gpPiece(id);
+          if (piece) {
+            return el('div', { class: 'gp-chip done partial', title: piece.what_was_done || 'Progress logged' },
+              el('span', { class: 'gp-chip-main' }, '◐ ', el('strong', {}, piece.ticket_id), ` ${piece.task}`, el('span', { class: 'gp-parent' }, ' (progress)')),
+              el('span', { class: 'gp-est' }, fmtMins((Number(piece.actual_hours) || 0) * 60)));
+          }
+          if (/^L-/.test(id)) return null;
           const l = gpDoneLog(id, b);
           const t = gpTicket(id);
           if (t && !l) return gpChip(ws, t, i);

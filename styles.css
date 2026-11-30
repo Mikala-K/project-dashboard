@@ -626,3 +626,5 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 .subtask-box > .link { display: inline-block; margin-top: 4px; }
 .gp-chip.done { opacity: .7; border-left-color: #4fc3a1; cursor: default; }
 .gp-chip.done .gp-chip-main { text-decoration: line-through; text-decoration-color: rgba(255,255,255,.35); cursor: default; }
+.gp-chip.partial { border-left-color: #e8b75a; }
+.gp-chip.partial .gp-chip-main { text-decoration: none; }
