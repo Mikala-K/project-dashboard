@@ -1567,7 +1567,11 @@ function renderHours() {
   const who = self ? 'You have' : `${person} has`;
 
   // Week bar: logged time by type, then what's left, then frozen hours
-  const segs = [...TIME_TYPES.map((t) => [t, w.byType[t]]), ...(capped ? [['Left', Math.max(0, left)]] : [])].filter(([, h]) => h > 0);
+  // What's left of the week splits into time the game plan has blocked out (gray) and time not planned yet
+  const plannedAhead = self && typeof gpPlannedAhead === 'function' ? gpPlannedAhead(ws) : 0;
+  const planGray = capped ? round2(Math.min(Math.max(0, left), plannedAhead)) : 0;
+  const unplanned = capped ? round2(Math.max(0, left - planGray)) : 0;
+  const segs = [...TIME_TYPES.map((t) => [t, w.byType[t]]), ...(capped ? [['Planned', planGray], ['Not planned', unplanned]] : [])].filter(([, h]) => h > 0);
   const barTotal = capped ? (Math.max(set.capacity, w.total) || 1) : (w.total || 1);
   const bar = el('div', { class: 'week-bar', role: 'img', 'aria-label': `${w.total} of ${available} hours logged` },
     segs.map(([t, h]) => el('div', { class: 'week-seg', 'data-type': t, style: `flex: ${h} 1 0`, title: `${t}: ${h} h` },
@@ -1695,7 +1699,7 @@ function renderHours() {
         self ? el('button', { type: 'button', class: 'link', onclick: () => openHoursSetup() }, 'Preferences') : null),
       set.notes ? el('p', { class: 'field-hint' }, set.notes) : null,
       w.total || capped ? bar : null,
-      el('div', { class: 'legend' }, [...TIME_TYPES, ...(capped ? ['Left'] : [])].map((t) => el('span', { 'data-type': t }, t))),
+      el('div', { class: 'legend' }, [...TIME_TYPES, ...(capped ? ['Planned', 'Not planned'] : [])].map((t) => el('span', { 'data-type': t }, t))),
       dayRow,
       noTime ? el('p', { class: 'field-hint' }, `${plural(noTime, 'entry')} this week ${noTime === 1 ? 'has' : 'have'} no time. Add it with Edit in the Log.`) : null),
     set.setUp ? el('div', { class: 'panel' },

@@ -136,6 +136,18 @@ function gpRerender(ws) {
   // Re-render the whole tab so the framework's planned (hatched) time follows the plan
   if (state.week === ws && route().view === 'hours') { const y = window.scrollY; render(); window.scrollTo(0, y); }
 }
+// Hours the plan still has ahead this week: blocks not started yet, the rest of a block in progress, upcoming meetings
+function gpPlannedAhead(ws) {
+  const g = (state.gp || {})[ws];
+  if (!g || !g.loaded) return 0;
+  const today = todayIso();
+  const d = new Date();
+  const now = d.getHours() * 60 + d.getMinutes();
+  const ahead = (date, s, e) => (date > today ? e - s : date === today ? Math.max(0, e - Math.max(s, now)) : 0);
+  const blocks = g.blocks.filter((b) => !b.session_id).reduce((t, b) => t + ahead(b.date, gpMin(b.start), gpMin(b.end)), 0);
+  const meets = g.busy.filter(gpIsMeeting).reduce((t, x) => t + ahead(x.date, gpMin(x.start), gpMin(x.end)), 0);
+  return round2((blocks + meets) / 60);
+}
 // Planned hours still ahead this week, by time type (task estimates in blocks from today on)
 function gpPlannedByType(ws) {
   const g = (state.gp || {})[ws];
@@ -225,8 +237,10 @@ function gpGenerate(ws) {
   const today = todayIso();
   const set = weekSettings(ws);
   const target = set.setUp && !set.noCap ? set.capacity : 25;
-  // Past days and finished sessions stay; time already logged counts toward the target
-  const keep = g.blocks.filter((b) => b.date < today || b.session_id);
+  // Regenerating only replaces blocks that haven't started yet: past days, earlier today, the block you're in
+  // right now and finished sessions all stay. Time already logged counts toward the target
+  const nowExact = (() => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); })();
+  const keep = g.blocks.filter((b) => b.date < today || b.session_id || (b.date === today && gpMin(b.start) <= nowExact));
   g.blocks = keep;
   const logged = ws <= today ? weekData(ws).total : 0;
   const meetings = gpMeetHours(g, today); // meetings still ahead count toward the week
@@ -629,7 +643,7 @@ function gamePlanPanel(ws) {
       el('span', { class: 'gp-total' }, `${planned} h planned${meetHours ? ` (${meetHours} h meetings)` : ''}${target !== null ? ` of ${target} h` : ''}${g.dirty ? ', not saved yet' : ''}`)),
     el('div', { class: 'card-actions gp-actions' },
       !pastWeek ? el('button', { type: 'button', class: 'top-btn solid', disabled: g.loading || null, onclick: () => {
-        if (g.blocks.some((b) => b.date >= today && !b.session_id) && !window.confirm('Replace the plan for the rest of this week with a fresh one?')) return;
+        if (g.blocks.some((b) => b.date >= today && !b.session_id) && !window.confirm('Replace every block that hasn\'t started yet with a fresh plan? Past blocks, the one you\'re in and finished sessions stay as they are.')) return;
         gpGenerate(ws);
       } }, g.blocks.length ? 'Regenerate game plan' : 'Generate game plan') : null,
       el('button', { type: 'button', class: 'top-btn', disabled: g.loading || null, onclick: () => gpLoad(ws, true) }, 'Refresh busy times'),
