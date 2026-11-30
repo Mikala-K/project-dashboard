@@ -1695,15 +1695,17 @@ function renderHours() {
 
   // Day by day
   const days = [...Array(7)].map((_, i) => addDays(ws, i));
-  // Each day shows its scheduled hours (game plan blocks, finished sessions and meetings), with logged time under it
+  // Each day: hours from the game plan (planned blocks, finished sessions and meetings, as they stand now)
+  // and how many tasks the day holds
   const dayRow = el('div', { class: 'day-row' }, days.map((day) => {
     const h = round2(w.entries.filter((e) => e._day === day).reduce((t, e) => t + e._hours, 0));
     const sched = self && typeof gpDayScheduled === 'function' ? gpDayScheduled(ws, day) : null;
     const main = sched || h;
+    const n = self && typeof gpDayTasks === 'function' ? gpDayTasks(ws, day) : null;
     return el('div', { class: `day${day === todayIso() ? ' today' : ''}` },
       el('span', { class: 'day-name' }, parseIso(day).toLocaleDateString('en-US', { weekday: 'short' })),
       el('strong', {}, main ? `${main} h` : '–'),
-      sched && h ? el('span', { class: 'day-sess' }, `${h} h logged`) : null);
+      n ? el('span', { class: 'day-sess' }, plural(n, 'task')) : null);
   }));
 
   // By project

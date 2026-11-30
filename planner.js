@@ -181,6 +181,17 @@ function gpDayScheduled(ws, day) {
   return round2(g.blocks.filter((b) => b.date === day).reduce((s, b) => s + gpLen(b), 0)
     + g.busy.filter((x) => x.date === day && gpIsMeeting(x)).reduce((s, x) => s + (gpMin(x.end) - gpMin(x.start)) / 60, 0));
 }
+// How many tasks a day holds: tasks in its planned blocks (open, done or progress) plus tasks in its finished sessions
+function gpDayTasks(ws, day) {
+  const g = (state.gp || {})[ws];
+  if (!g || !g.loaded) return null;
+  const ids = new Set();
+  g.blocks.filter((b) => b.date === day).forEach((b) => {
+    gpIds(b).forEach((id) => { const piece = gpPiece(id); const tid = piece ? piece.ticket_id : (/^L-/.test(id) ? '' : id); if (tid) ids.add(tid); });
+    if (b.session_id) state.data.log.filter((l) => l.session_id === b.session_id && l.ticket_id).forEach((l) => ids.add(l.ticket_id));
+  });
+  return ids.size;
+}
 // Planned hours still ahead this week, by time type (task estimates in blocks from today on)
 function gpPlannedByType(ws) {
   const g = (state.gp || {})[ws];
