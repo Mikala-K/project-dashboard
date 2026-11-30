@@ -155,6 +155,26 @@ function gpPlannedAhead(ws) {
   const meets = g.busy.filter(gpIsMeeting).reduce((t, x) => t + ahead(x.date, gpMin(x.start), gpMin(x.end)), 0);
   return round2((blocks + meets) / 60);
 }
+// Scheduled hours that aren't in the Log yet: every block not locked in as a session (past ones too, until
+// they're logged) plus meetings that haven't happened (finished meetings are already in the Log)
+function gpPlannedOpen(ws) {
+  const g = (state.gp || {})[ws];
+  if (!g || !g.loaded) return 0;
+  const today = todayIso();
+  const d = new Date();
+  const now = d.getHours() * 60 + d.getMinutes();
+  const blocks = g.blocks.filter((b) => !b.session_id).reduce((t, b) => t + gpLen(b), 0);
+  const meets = g.busy.filter((x) => gpIsMeeting(x) && (x.date > today || (x.date === today && gpMin(x.end) > now)))
+    .reduce((t, x) => t + (gpMin(x.end) - gpMin(x.start)) / 60, 0);
+  return round2(blocks + meets);
+}
+// Everything scheduled on a day: blocks (including finished sessions) and meetings
+function gpDayScheduled(ws, day) {
+  const g = (state.gp || {})[ws];
+  if (!g || !g.loaded) return null;
+  return round2(g.blocks.filter((b) => b.date === day).reduce((s, b) => s + gpLen(b), 0)
+    + g.busy.filter((x) => x.date === day && gpIsMeeting(x)).reduce((s, x) => s + (gpMin(x.end) - gpMin(x.start)) / 60, 0));
+}
 // Planned hours still ahead this week, by time type (task estimates in blocks from today on)
 function gpPlannedByType(ws) {
   const g = (state.gp || {})[ws];

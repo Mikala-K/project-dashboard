@@ -1573,8 +1573,9 @@ function renderHours() {
   const who = self ? 'You have' : `${person} has`;
 
   // Week bar: logged time by type, then what's left, then frozen hours
-  // What's left of the week splits into time the game plan has blocked out (gray) and time not planned yet
-  const plannedAhead = self && typeof gpPlannedAhead === 'function' ? gpPlannedAhead(ws) : 0;
+  // What's left of the week splits into time the game plan has scheduled but isn't logged yet (darker gray)
+  // and time with nothing scheduled (lighter gray). Logged time fills in with its colors as sessions lock in
+  const plannedAhead = self && typeof gpPlannedOpen === 'function' ? gpPlannedOpen(ws) : 0;
   const planGray = capped ? round2(Math.min(Math.max(0, left), plannedAhead)) : 0;
   const unplanned = capped ? round2(Math.max(0, left - planGray)) : 0;
   const segs = [...TIME_TYPES.map((t) => [t, w.byType[t]]), ...(capped ? [['Planned', planGray], ['Not planned', unplanned]] : [])].filter(([, h]) => h > 0);
@@ -1611,13 +1612,15 @@ function renderHours() {
 
   // Day by day
   const days = [...Array(7)].map((_, i) => addDays(ws, i));
+  // Each day shows its scheduled hours (game plan blocks, finished sessions and meetings), with logged time under it
   const dayRow = el('div', { class: 'day-row' }, days.map((day) => {
     const h = round2(w.entries.filter((e) => e._day === day).reduce((t, e) => t + e._hours, 0));
-    const sh = round2(w.sessions.filter((s) => s.date === day).reduce((t, s) => t + (Number(s.hours) || 0), 0));
+    const sched = self && typeof gpDayScheduled === 'function' ? gpDayScheduled(ws, day) : null;
+    const main = sched || h;
     return el('div', { class: `day${day === todayIso() ? ' today' : ''}` },
       el('span', { class: 'day-name' }, parseIso(day).toLocaleDateString('en-US', { weekday: 'short' })),
-      el('strong', {}, h ? `${h} h` : '–'),
-      sh ? el('span', { class: 'day-sess' }, `session ${sh} h`) : null);
+      el('strong', {}, main ? `${main} h` : '–'),
+      sched && h ? el('span', { class: 'day-sess' }, `${h} h logged`) : null);
   }));
 
   // By project
