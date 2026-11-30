@@ -614,8 +614,9 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 .gp-session-box { border-left: 3px solid #2a8a6e; padding: 4px 0 4px 12px; display: grid; gap: 8px; }
 .gp-session-box[hidden] { display: none; }
 .gp-loose { display: grid; gap: 4px; max-height: 180px; overflow: auto; font-size: 14px; }
-.gp-loose label { display: flex; gap: 8px; align-items: flex-start; text-align: left; justify-content: flex-start; }
-.gp-loose input { margin-top: 3px; flex: none; }
+.gp-loose label { display: grid; grid-template-columns: 20px 1fr; gap: 8px; align-items: start; text-align: left; padding: 4px 0; cursor: pointer; }
+.gp-loose input[type="checkbox"] { width: 18px; height: 18px; min-width: 0; margin: 2px 0 0; padding: 0; }
+.gp-loose label span { white-space: normal; overflow-wrap: anywhere; }
 .bill-editing .bill-list li { align-items: center; gap: 10px; }
 .bill-editing .bill-list select { max-width: 140px; }
 .bill-note { color: var(--ink-soft); font-size: 13px; }

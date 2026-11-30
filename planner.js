@@ -525,9 +525,10 @@ function gpEditBlock(ws, index) {
         field('Project', select('s_project', projects, projId)),
         field('Time type', select('s_type', [['', 'Project default'], ...TIME_TYPES.map((x) => [x, x])], ''))),
       loose.length ? el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Checked off this week but not in a session. Add any to this one?'),
-        el('div', { class: 'gp-loose' }, loose.map((l) => el('label', { class: 'check' },
+        el('div', { class: 'gp-loose' }, loose.map((l) => el('label', {},
           el('input', { type: 'checkbox', name: `s_task_${l.log_id}` }),
-          `${l.ticket_id} ${l.task} (${shortDate(logDay(l))}${Number(l.actual_hours) ? `, ${fmtMins(Number(l.actual_hours) * 60)}` : ''})`)))) : null,
+          el('span', {}, el('strong', {}, l.ticket_id), ` ${l.task}${l.source === 'Partial' ? ' (progress)' : ''} `,
+            el('span', { class: 'field-hint' }, `${shortDate(logDay(l))}${Number(l.actual_hours) ? `, ${fmtMins(Number(l.actual_hours) * 60)}` : ''}`)))))) : null,
       el('p', { class: 'field-hint' }, 'The focus becomes the session recap and timesheet line. Time not covered by added tasks is logged as Misc on this project.'));
   };
   const form = showDialog(index === null ? 'Add a block' : 'Edit block', [
