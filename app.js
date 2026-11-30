@@ -1529,10 +1529,26 @@ function openEndSession(s, isReview = false, opts = {}) {
     const blk = isReview ? null : linkedBlock();
     if (blk && !planConfirmed && (v.start !== blk.start || v.end !== (blk.end === '24:00' ? '23:59' : blk.end))) {
       const longer = hmToMin(v.end) - hmToMin(v.start) > (hmToMin(blk.end === '24:00' ? '23:59' : blk.end) - hmToMin(blk.start));
-      planWarn.textContent = `This session runs ${longer ? 'longer' : 'shorter'} than your planned block (${clock(blk.start)} to ${clock(blk.end)}). Save again to replace the planned block with this session.`;
-      planWarn.hidden = false;
-      planConfirmed = true;
-      planWarn.scrollIntoView({ block: 'center' });
+      // A small pop-up right where you are: save anyway (the block takes these times) or go back up and edit
+      const msg = `This session runs ${longer ? 'longer' : 'shorter'} than your planned block (${clock(blk.start)} to ${clock(blk.end)}). Save it and replace the planned block with this session?`;
+      const close = () => pop.remove();
+      const pop = el('div', { class: 'confirm-pop', role: 'alertdialog', 'aria-label': 'Session differs from the plan' },
+        el('div', { class: 'confirm-card' },
+          el('p', {}, msg),
+          el('div', { class: 'confirm-actions' },
+            el('button', { type: 'button', class: 'secondary', onclick: () => {
+              close();
+              const top = form.querySelector('input[name="start"]');
+              (form.closest('dialog') || form).scrollTo({ top: 0, behavior: 'smooth' });
+              if (top) setTimeout(() => top.focus({ preventScroll: true }), 300);
+            } }, 'Edit session'),
+            el('button', { type: 'button', class: 'primary', onclick: () => {
+              close();
+              planConfirmed = true;
+              if (submitter) form.requestSubmit(submitter); else form.requestSubmit();
+            } }, 'Save session'))));
+      (form.closest('dialog') || document.body).append(pop);
+      pop.querySelector('.primary').focus();
       throw new Error('');
     }
     const items = collect();
