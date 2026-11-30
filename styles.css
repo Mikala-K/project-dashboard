@@ -416,6 +416,7 @@ a.link { text-decoration: none; }
 .week-bar { display: flex; gap: 2px; height: 30px; background: var(--header); padding: 3px; border-radius: 6px; margin-top: 10px; }
 .week-seg { border-radius: 3px; display: grid; place-items: center; min-width: 3px; font-size: 12px; font-weight: 700; color: #11121b; }
 [data-type="Billable"] { --type: var(--low); }
+[data-type="Non-billable"] { --type: #2a8a6e; }
 [data-type="Internal"] { --type: var(--blue); }
 [data-type="Upside"] { --type: var(--purple); }
 [data-type="Personal"] { --type: var(--medium); }
@@ -605,3 +606,11 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 .gp-slot.drop { outline: 2px dashed var(--link); }
 .gp-block[draggable="true"] .gp-time { cursor: grab; }
 .gp-block.done { background: rgba(79,195,161,.12); }
+.gp-meeting { font-size: 12px; padding: 5px 7px; border-radius: 6px; background: rgba(168,230,190,.16); border-left: 3px solid #a8e6be; color: var(--ink); display: grid; }
+.gp-meeting span { font-size: 11px; color: var(--ink-soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gp-block.done { border-left-color: #2a8a6e; background: rgba(42,138,110,.18); }
+.gp-session-box { border-left: 3px solid #2a8a6e; padding: 4px 0 4px 12px; display: grid; gap: 8px; }
+.gp-session-box[hidden] { display: none; }
+.gp-loose { display: grid; gap: 4px; max-height: 180px; overflow: auto; font-size: 14px; }
+.gp-loose label { display: flex; gap: 8px; align-items: flex-start; text-align: left; justify-content: flex-start; }
+.gp-loose input { margin-top: 3px; flex: none; }

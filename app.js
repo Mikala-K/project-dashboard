@@ -4,7 +4,8 @@ const API = 'https://n8n.wippdata.com/webhook/wipp-dashboard';
 const CLOSED = ['Done', 'Canceled'];
 const LIVE = ['Active', 'Maintenance', 'Ramping up'];
 const STATUS_ORDER = ['Active', 'Maintenance', 'Ramping up', 'On hold', 'Prospect', 'Done', 'Canceled'];
-const TIME_TYPES = ['Billable', 'Internal', 'Upside', 'Personal'];
+// Non-billable = project work that isn't billed (like client meetings); Internal = WIPP admin, setup, check-ins
+const TIME_TYPES = ['Billable', 'Non-billable', 'Internal', 'Upside', 'Personal'];
 const PROJECT_STATUSES = ['Prospect', 'Ramping up', 'Active', 'On hold', 'Maintenance', 'Done', 'Canceled'];
 const TASK_STATUSES = ['Open', 'In progress', 'Blocked', 'Backlog'];
 const PRIORITY_RANK = { High: 0, Medium: 1, Low: 2 };
@@ -16,7 +17,7 @@ const DEFAULT_FROZEN = 15;
 // Nathan's 40-hour framework: paid work 25 to 30, upside software 5 to 10, personal projects 5 to 10
 // Framework buckets with default percent ranges of the weekly target
 const FRAMEWORK = [
-  ['Paid work', ['Billable', 'Internal'], 65, 75, 'Billable plus Internal (client work, admin, check-ins)'],
+  ['Paid work', ['Billable', 'Non-billable', 'Internal'], 65, 75, 'Billable, Non-billable and Internal (client work, client meetings, admin, check-ins)'],
   ['Upside', ['Upside'], 10, 25, 'Internal tools that could earn revenue, like SPRK'],
   ['Personal', ['Personal'], 10, 25, 'Personal projects, like this dashboard'],
 ];
@@ -936,7 +937,7 @@ function openTask({ task, project, parent }) {
       field('Milestone', select('milestone_id', msOpts(projId), t.milestone_id)),
       field('Subtask of', select('parent_ticket', parentOpts(projId), t.parent_ticket || parent || ''))),
     el('div', { class: 'row' },
-      field('Time type', select('time_type', typeOpts(projId), t.time_type || ''), 'Switch to Internal for setup, admin or anything not billed'),
+      field('Time type', select('time_type', typeOpts(projId), t.time_type || ''), 'Non-billable for client work that isn\'t billed, Internal for WIPP admin and setup'),
       field('Blocked by', el('input', { name: 'blocked_by', value: t.blocked_by || '' }), 'Task IDs, like T-004')),
     field('Repeats', select('repeat', [['', 'Does not repeat'], ...REPEATS.map((x) => [x, x])], t.repeat || ''),
       'Checking it off logs it and reopens it with the next due date. It stays out of Top priorities until the day before (Medium), then turns High on the due date'),
@@ -1627,7 +1628,7 @@ function renderHours() {
   // Client-facing billable lists, plus Internal time on client projects for the boss
   const clientGroups = (type, onlyClients) => {
     const groups = new Map();
-    for (const e of w.entries.filter((x) => x._type === type)) {
+    for (const e of w.entries.filter((x) => [].concat(type).includes(x._type))) {
       const p = projectOf(e.project) || {};
       if (onlyClients && isSecondary(p)) continue;
       const c = p.client || 'WIPP';
@@ -1689,7 +1690,7 @@ function renderHours() {
         el('tbody', {}, projRows))) : el('p', { class: 'meter-empty' }, 'Nothing logged this week yet.')),
     el('div', { class: 'page-grid' },
       groupPanel('Billable by client', clientGroups('Billable', false), 'billable', 'No billable time this week yet.'),
-      groupPanel('Internal time on client projects', clientGroups('Internal', true), 'internal (not billed)', 'No internal time on client projects this week.')),
+      groupPanel('Not billed on client projects', clientGroups(['Non-billable', 'Internal'], true), 'not billed (meetings, internal)', 'No unbilled time on client projects this week.')),
     el('div', { class: 'panel' },
       el('h3', {}, 'Sessions'),
       w.sessions.length ? el('ol', { class: 'log-list' }, w.sessions.map((s) => el('li', { class: 'log-item' },
