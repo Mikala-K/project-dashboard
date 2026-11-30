@@ -13,8 +13,11 @@ const gpIds = (b) => split(b.task_ids);
 const gpTicket = (id) => state.data.tickets.find((t) => t.ticket_id === id);
 // A task in a block that's been checked off since: its Log entry (newest), so the block can show it as done
 // (a repeating task reopens right away, so for it the check-off has to be on the block's day)
-const gpDoneLog = (id, b) => state.data.log.find((l) => l.ticket_id === id && l.source === 'Task'
-  && (!gpTicket(id) || (b && logDay(l) === b.date && (gpTicket(id) || {}).repeat)));
+const gpDoneLog = (id, b) => {
+  const hits = state.data.log.filter((l) => l.ticket_id === id && l.source === 'Task'
+    && (!gpTicket(id) || (b && logDay(l) === b.date && (gpTicket(id) || {}).repeat)));
+  return (b && hits.find((l) => logDay(l) === b.date)) || hits[0];
+};
 const gpKey = (b) => `${b.date} ${b.start}`;
 const gpSort = (g) => g.blocks.sort((x, y) => gpKey(x).localeCompare(gpKey(y)));
 const gpNowMin = () => { const d = new Date(); return Math.ceil((d.getHours() * 60 + d.getMinutes()) / 30) * 30; };
@@ -24,7 +27,8 @@ const gpIsMeeting = (x) => /^Meeting: /.test(x.source || '');
 const gpMeetHours = (g, fromDay = '') => round2(g.busy.filter((x) => gpIsMeeting(x) && x.date >= fromDay
   && !(fromDay && x.date === todayIso() && gpMin(x.end) <= gpNowMin())).reduce((s, x) => s + (gpMin(x.end) - gpMin(x.start)) / 60, 0));
 // A block that has already ended
-const gpPast = (b) => b.date < todayIso() || (b.date === todayIso() && gpMin(b.end) <= gpNowMin());
+const gpExactNow = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+const gpPast = (b) => b.date < todayIso() || (b.date === todayIso() && gpMin(b.end) <= gpExactNow());
 
 // Work windows come from Preferences. order 0 = blocked (nothing planned there automatically)
 const gpDayPref = (day) => myWindows()[parseIso(day).getDay()] || {};
@@ -507,29 +511,17 @@ function gpEditBlock(ws, index) {
   const g = gpState(ws);
   const b = index === null ? { date: todayIso() >= ws ? todayIso() : ws, start: '10:00', end: '12:00', task_ids: '' } : g.blocks[index];
   const days = [...Array(7)].map((_, i) => addDays(ws, i));
-  // A block that already happened can be logged as a session right here
+  let logAfter = null;
+  // A block that has ended can be logged as a session: tick the box, save, and the session close-out opens
   const sessionBox = el('div', { class: 'gp-session-box' });
   const drawSession = (form) => {
     const v = { date: form.elements.date.value, start: form.elements.start.value, end: form.elements.end.value };
     const past = v.date && v.end && gpPast(v);
-    sessionBox.hidden = !past;
-    if (!past || sessionBox.dataset.built === v.date) return;
-    sessionBox.dataset.built = v.date;
-    const loose = gpLooseTasks(ws, v.date);
-    const tasks = gpIds(b).map(gpTicket).filter(Boolean);
-    const projId = (tasks[0] || {}).project || (sessionBox.querySelector('select[name="s_project"]') || {}).value || 'P-006';
-    const projects = state.data.projects.filter((x) => !['Done', 'Canceled'].includes(x.status)).map((x) => [x.project_id, x.display_name]);
+    sessionBox.hidden = b.session_id || !past;
+    if (sessionBox.childElementCount) return;
     sessionBox.replaceChildren(
-      el('label', { class: 'switch' }, el('input', { type: 'checkbox', name: 's_log', checked: true }), 'Log this block as a session'),
-      el('div', { class: 'row' },
-        field('Project', select('s_project', projects, projId)),
-        field('Time type', select('s_type', [['', 'Project default'], ...TIME_TYPES.map((x) => [x, x])], ''))),
-      loose.length ? el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Checked off this week but not in a session. Add any to this one?'),
-        el('div', { class: 'gp-loose' }, loose.map((l) => el('label', {},
-          el('input', { type: 'checkbox', name: `s_task_${l.log_id}` }),
-          el('span', {}, el('strong', {}, l.ticket_id), ` ${l.task}${l.source === 'Partial' ? ' (progress)' : ''} `,
-            el('span', { class: 'field-hint' }, `${shortDate(logDay(l))}${Number(l.actual_hours) ? `, ${fmtMins(Number(l.actual_hours) * 60)}` : ''}`)))))) : null,
-      el('p', { class: 'field-hint' }, 'The focus becomes the session recap and timesheet line. Time not covered by added tasks is logged as Misc on this project.'));
+      el('label', { class: 'switch' }, el('input', { type: 'checkbox', name: 's_log' }), 'Log this block as a session'),
+      el('p', { class: 'field-hint' }, 'When you save, the session close-out opens with this block\'s tasks already picked, so you can add others, set times, notes and the timesheet line.'));
   };
   const form = showDialog(index === null ? 'Add a block' : 'Edit block', [
     field('Day', select('date', days.map((d) => [d, parseIso(d).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })]), b.date)),
@@ -551,30 +543,53 @@ function gpEditBlock(ws, index) {
   ], async (v) => {
     if (gpMin(v.end) <= gpMin(v.start)) throw new Error('End has to be after start');
     const nb = { ...b, date: v.date, start: v.start, end: v.end, focus: v.focus.trim(), focusCustom: !!v.focus.trim() };
-    if (gpPast(nb) && v.s_log) {
-      // Create a finished session from the block: chosen tasks join it, the rest of the time is Misc on the project
-      const span = round2((gpMin(v.end) - gpMin(v.start)) / 60);
-      const picked = state.data.log.filter((l) => v[`s_task_${l.log_id}`]);
-      const taskHours = round2(picked.reduce((s, l) => s + (Number(l.actual_hours) || 0), 0));
-      const misc = round2(Math.max(0, span - taskHours));
-      const proj = projectOf(v.s_project) || {};
-      const focus = nb.focus || gpAutoFocus(nb);
-      const line = focus.toUpperCase().startsWith(String(proj.client || '').toUpperCase()) || !proj.client ? focus : `${proj.client} - ${focus}`;
-      const out = await post('session', { action: 'log_session', date: v.date, start: v.start, end: v.end, hours: span,
-        tasks: picked.map((l) => ({ log_id: l.log_id })),
-        extras: misc ? [{ task: 'Misc', project: v.s_project, hours: misc, note: focus, time_type: v.s_type || '' }] : [],
-        recap: focus, timesheet_line: line });
-      const sess = ((out.result || out).session) || {};
-      Object.assign(nb, { session_id: sess.session_id || '', status: 'done', focus: line, focusCustom: false, task_ids: '' });
-      status(sess.session_id ? `Logged as ${sess.session_id}` : 'Logged as a session');
-    }
-    if (index === null) g.blocks.push({ ...nb, status: nb.status || 'planned' }); else g.blocks[index] = nb;
+    logAfter = gpPast(nb) && !!v.s_log && !nb.session_id ? nb : null;
+    if (index === null) { nb.status = nb.status || 'planned'; g.blocks.push(nb); } else g.blocks[index] = nb;
+    if (logAfter) logAfter = nb;
     gpChanged(ws);
-  }, index === null ? 'Add block' : 'Save block');
+  }, index === null ? 'Add block' : 'Save block', () => { if (logAfter) gpCloseOutBlock(ws, logAfter); });
   if (form) {
     drawSession(form);
     ['date', 'start', 'end'].forEach((n) => form.elements[n].addEventListener('change', () => drawSession(form)));
   }
+}
+
+// Opens the session close-out for a block that already happened. Tasks done (or progress logged) in the block
+// come pre-picked; anything else checked off that week without a session is offered, unpicked
+function gpCloseOutBlock(ws, b) {
+  const inBlock = gpIds(b).map((id) => gpPiece(id) || gpDoneLog(id, b)).filter(Boolean);
+  const others = gpLooseTasks(ws, b.date).filter((l) => !inBlock.includes(l));
+  const openTask = gpIds(b).map(gpTicket).find(Boolean);
+  const project = (inBlock[0] || openTask || {}).project;
+  // Your focus text becomes the recap and the timesheet line (with the client in front)
+  const focus = b.focusCustom ? b.focus : '';
+  const client = (projectOf(project) || {}).client || '';
+  const line = focus && client && !focus.toUpperCase().startsWith(client.toUpperCase()) ? `${client} - ${focus}` : focus;
+  openEndSession({ session_id: '', date: b.date, start: b.start, end: b.end === '24:00' ? '23:59' : b.end, status: 'Done', break_minutes: 0,
+    recap: focus, timesheet_line: line }, false,
+  { entries: [...inBlock, ...others], optional: others.map((l) => l.log_id), block: b, project });
+}
+// Planned blocks on a day that aren't locked to a session yet (for linking a timer session to the plan)
+function gpOpenBlocksOn(date) {
+  const g = (state.gp || {})[mondayOf(date)];
+  return g && g.loaded ? g.blocks.filter((b) => b.date === date && !b.session_id) : null;
+}
+// A saved session takes over its plan block (real times, Done, link to the Log), or becomes a new block
+function gpAttachSession(date, block, sess) {
+  const ws = mondayOf(date);
+  const g = (state.gp || {})[ws];
+  if (!g || !g.loaded || !sess || !sess.session_id || g.blocks.some((x) => x.session_id === sess.session_id)) return;
+  const lockIn = { date, start: String(sess.start).slice(0, 5), end: String(sess.end).slice(0, 5), session_id: sess.session_id, status: 'done',
+    focus: sess.timesheet_line || `Session ${sess.session_id}`, focusCustom: false };
+  if (block && g.blocks.includes(block)) {
+    const open = gpIds(block).filter((id) => gpTicket(id) && !gpDoneLog(id, block));
+    Object.assign(block, lockIn, { task_ids: '' });
+    gpReflow(ws, open, `${date} ${lockIn.start}`);
+  } else {
+    g.blocks.push({ ...lockIn, task_ids: '' });
+  }
+  g.msg = `${sess.session_id} is locked into the plan. Push to update your calendar.`;
+  gpChanged(ws);
 }
 
 const gpPayload = (g) => g.blocks.map((b) => ({ block_id: b.block_id || '', date: b.date, start: b.start, end: b.end,

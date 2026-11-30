@@ -629,3 +629,7 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 .gp-chip.done .gp-chip-main { text-decoration: line-through; text-decoration-color: rgba(255,255,255,.35); cursor: default; }
 .gp-chip.partial { border-left-color: #e8b75a; }
 .gp-chip.partial .gp-chip-main { text-decoration: none; }
+.plan-link { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; font-size: 14px; color: var(--ink-soft); margin: 2px 0 6px; }
+.plan-link:empty { display: none; }
+.end-row.optional { opacity: .6; }
+.end-row-head input[type="checkbox"] { width: 18px; height: 18px; margin: 0 8px 0 0; flex: none; }

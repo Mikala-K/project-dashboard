@@ -1330,9 +1330,13 @@ function buildTimesheet(items) {
   return `${main} - ${names.join(', ')}${tail}`.replace(/\./g, '');
 }
 
-function openEndSession(s, isReview = false) {
+// opts.entries / opts.optional: a session made from a plan block (task list given, some unpicked);
+// opts.block: the plan block it belongs to; opts.project: default project for Misc
+function openEndSession(s, isReview = false, opts = {}) {
   const d = state.data;
-  const entries = sessionLog(s);
+  const entries = opts.entries || sessionLog(s);
+  const optional = new Set(opts.optional || []);
+  const picking = !!opts.entries;
   const isMisc = (l) => /^misc\b/i.test(String(l.task || ''));
   const tasks = entries.filter((l) => l.source !== 'Extra' && l.source !== 'Calendar');
   const extras = entries.filter((l) => (l.source === 'Extra' || l.source === 'Calendar') && !isMisc(l));
@@ -1351,13 +1355,17 @@ function openEndSession(s, isReview = false) {
   const summary = el('div', { class: 'end-summary', 'aria-live': 'polite' });
   const warn = el('p', { class: 'form-warn', hidden: true });
 
-  const taskRows = el('div', { class: 'end-rows' }, tasks.length ? tasks.map((l) => el('div', { class: 'end-row', 'data-log': l.log_id },
-    el('div', { class: 'end-row-head' }, el('strong', {}, `${l.ticket_id} ${l.task}`), el('span', {}, projectName(l.project))),
+  const taskRows = el('div', { class: 'end-rows' }, tasks.length ? tasks.map((l) => el('div', { class: `end-row${optional.has(l.log_id) ? ' optional' : ''}`, 'data-log': l.log_id },
+    el('div', { class: 'end-row-head' },
+      picking ? el('input', { type: 'checkbox', 'data-k': 'include', checked: !optional.has(l.log_id) || null, 'aria-label': `Include ${l.ticket_id}`,
+        onchange: (e) => { e.target.closest('.end-row').classList.toggle('optional', !e.target.checked); update(); } }) : null,
+      el('strong', {}, `${l.ticket_id} ${l.task}${l.source === 'Partial' ? ' (progress)' : ''}`),
+      el('span', {}, `${projectName(l.project)}${picking ? `, ${shortDate(logDay(l))}` : ''}`)),
     el('textarea', { 'data-k': 'what_was_done', rows: 2, 'aria-label': `Summary for ${l.ticket_id}` }, l.what_was_done || ''),
     el('div', { class: 'row' },
       el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Time'), timeStepper(`t_${l.log_id}`, l.actual_hours === '' ? 0 : l.actual_hours)),
       field('Time type', select(`tt_${l.log_id}`, typeOptsFor(l.project), l.time_type || ''))),
-  )) : [el('p', { class: 'meter-empty' }, 'No tasks checked off during this session yet.')]);
+  )) : [el('p', { class: 'meter-empty' }, picking ? 'No tasks were checked off in this block, and nothing else this week is waiting for a session.' : 'No tasks checked off during this session yet.')]);
 
   const extraRow = (x = {}, misc = false) => {
     const projSel = select('', projOpts, x.project || 'P-007');
@@ -1384,7 +1392,7 @@ function openEndSession(s, isReview = false) {
   // Misc soaks up whatever the tasks and extras don't cover, until you change it yourself
   const taskMinsByProject = {};
   tasks.forEach((l) => { taskMinsByProject[l.project] = (taskMinsByProject[l.project] || 0) + (Number(l.actual_hours) || 0); });
-  const topProject = Object.keys(taskMinsByProject).sort((a, b) => taskMinsByProject[b] - taskMinsByProject[a])[0] || 'P-007';
+  const topProject = opts.project || Object.keys(taskMinsByProject).sort((a, b) => taskMinsByProject[b] - taskMinsByProject[a])[0] || 'P-007';
   const miscRow = extraRow(miscOld || { project: topProject }, true);
   const miscStepper = miscRow.querySelector('.stepper');
   let miscTouched = !!miscOld;
@@ -1397,6 +1405,8 @@ function openEndSession(s, isReview = false) {
   const collect = () => {
     const out = [];
     taskRows.querySelectorAll('.end-row').forEach((r) => {
+      const inc = r.querySelector('[data-k="include"]');
+      if (inc && !inc.checked) return;
       const l = tasks.find((x) => x.log_id === r.dataset.log);
       out.push({ log_id: l.log_id, task: l.task, project: l.project, kind: 'task',
         what_was_done: r.querySelector('[data-k="what_was_done"]').value,
@@ -1450,19 +1460,59 @@ function openEndSession(s, isReview = false) {
     const items = collect().filter((x) => x.kind !== 'misc');
     sheetBox.value = buildTimesheet(items);
   };
+  // Link to the game plan: the planned block this session belongs to (overlapping, or picked), with align buttons.
+  // Saving with different times than the block asks once, then the block takes the session's times
+  const planBox = el('div', { class: 'plan-link' });
+  const planWarn = el('p', { class: 'form-warn plan-warn', hidden: true });
+  let pickedBlock = opts.block || null;
+  let chose = !!opts.block;
+  let planConfirmed = false;
+  const dateOf = () => (planBox.closest('form') ? planBox.closest('form').elements.date.value : s.date) || s.date || todayIso();
+  const linkedBlock = () => {
+    if (chose) return pickedBlock;
+    const list = typeof gpOpenBlocksOn === 'function' ? gpOpenBlocksOn(dateOf()) : null;
+    if (!list) return null;
+    const a = hmToMin(startIn.value); const b = hmToMin(endIn.value);
+    return list.find((x) => hmToMin(x.start) < b && (x.end === '24:00' ? 1440 : hmToMin(x.end)) > a) || null;
+  };
+  const drawPlan = () => {
+    if (isReview) { planBox.replaceChildren(); return; }
+    const list = typeof gpOpenBlocksOn === 'function' ? gpOpenBlocksOn(dateOf()) : null;
+    const blk = linkedBlock();
+    planConfirmed = false; planWarn.hidden = true;
+    if (blk) {
+      planBox.replaceChildren(...[
+        el('span', {}, `Planned block: ${clock(blk.start)} to ${clock(blk.end)}`),
+        el('button', { type: 'button', class: 'link', onclick: () => { startIn.value = blk.start; update(); drawPlan(); } }, 'Align start'),
+        el('button', { type: 'button', class: 'link', onclick: () => { endIn.value = blk.end === '24:00' ? '23:59' : blk.end; update(); drawPlan(); } }, 'Align end'),
+        !opts.block && list && list.length > 1 ? el('button', { type: 'button', class: 'link', onclick: () => { chose = true; pickedBlock = null; drawPlan(); } }, 'Not this one') : null].filter(Boolean));
+    } else if (list && list.length) {
+      planBox.replaceChildren(
+        el('span', {}, 'This doesn\'t line up with a planned block. Link it to one?'),
+        el('select', { class: 'inline-select', onchange: (e) => { chose = true; pickedBlock = list[Number(e.target.value)] || null; drawPlan(); } },
+          el('option', { value: '' }, 'No, make it its own session block'),
+          list.map((x, i) => el('option', { value: String(i), selected: x === pickedBlock || null }, `${clock(x.start)} to ${clock(x.end)}`))));
+    } else {
+      planBox.replaceChildren(...(list ? [el('span', {}, 'Nothing planned that day, so this becomes its own block in the game plan.')] : []));
+    }
+  };
+  [startIn, endIn].forEach((i) => i.addEventListener('change', drawPlan));
   [startIn, endIn, brkIn].forEach((i) => i.addEventListener('input', update));
   taskRows.addEventListener('click', () => setTimeout(update, 0));
   extraRows.addEventListener('click', () => setTimeout(update, 0));
 
-  showDialog(isReview ? `Review session ${shortDate(s.date)}` : 'End session', [
+  showDialog(isReview ? `Review session ${shortDate(s.date)}` : picking ? `Log session ${shortDate(s.date)}` : 'End session', [
     el('div', { class: 'row' },
       field('Date', el('input', { name: 'date', type: 'date', value: s.date || todayIso() })),
       field('Start', startIn), field('End', endIn)),
     live ? el('p', { class: 'field-hint' }, 'Start and end times are rounded to the half hour') : null,
+    planBox,
+    planWarn,
     field('Break minutes', brkIn),
     summary,
     warn,
     el('h3', { class: 'end-title' }, 'Tasks checked off'),
+    picking ? el('p', { class: 'field-hint' }, 'Picked: done in this block. Unpicked: checked off this week without a session. Tick any that belong here') : null,
     taskRows,
     el('div', { class: 'end-title-row' }, el('h3', { class: 'end-title' }, 'Extras'),
       el('button', { type: 'button', class: 'link', onclick: () => { extraRows.append(extraRow()); update(); } }, 'Add an extra')),
@@ -1475,19 +1525,31 @@ function openEndSession(s, isReview = false) {
       el('button', { type: 'button', class: 'link', onclick: rebuild }, 'Rebuild from tasks and extras')),
     field('', sheetBox, 'One short line. Copied when you save'),
   ], async (v, form, submitter) => {
+    // Different times than the planned block: say so once, then the block takes the session's times
+    const blk = isReview ? null : linkedBlock();
+    if (blk && !planConfirmed && (v.start !== blk.start || v.end !== (blk.end === '24:00' ? '23:59' : blk.end))) {
+      const longer = hmToMin(v.end) - hmToMin(v.start) > (hmToMin(blk.end === '24:00' ? '23:59' : blk.end) - hmToMin(blk.start));
+      planWarn.textContent = `This session runs ${longer ? 'longer' : 'shorter'} than your planned block (${clock(blk.start)} to ${clock(blk.end)}). Save again to replace the planned block with this session.`;
+      planWarn.hidden = false;
+      planConfirmed = true;
+      planWarn.scrollIntoView({ block: 'center' });
+      throw new Error('');
+    }
     const items = collect();
     const review = submitter && submitter.value === 'review';
     const misc = items.find((x) => x.kind === 'misc');
     const keepMisc = misc && misc.task && misc.hours > 0;
     if (!keepMisc && miscOld) removed.push(miscOld.log_id);
-    await post('session', {
-      action: 'end', session_id: s.session_id, date: v.date, start: v.start, end: v.end,
+    const out = await post('session', {
+      action: s.session_id ? 'end' : 'log_session', session_id: s.session_id, date: v.date, start: v.start, end: v.end,
       break_minutes: v.break_minutes, hours: round2(worked / 60),
       tasks: items.filter((x) => x.kind === 'task').map((x) => ({ log_id: x.log_id, actual_hours: x.hours, what_was_done: x.what_was_done, time_type: x.time_type })),
       extras: items.filter((x) => (x.kind === 'extra' && x.task) || (x.kind === 'misc' && keepMisc))
         .map((x) => ({ log_id: x.log_id, task: x.task, project: x.project, hours: x.hours, time_type: x.time_type, note: x.note })),
       remove_log_ids: removed, recap: v.recap, timesheet_line: v.timesheet_line, review,
     });
+    // The game plan follows: the linked block (or a new one) locks in as this session
+    if (!isReview && typeof gpAttachSession === 'function') gpAttachSession(v.date, blk, out.session || (out.result || {}).session);
     try { await navigator.clipboard.writeText(v.timesheet_line); } catch (e) { /* clipboard blocked */ }
     status(review ? 'Saved for review later' : 'Session saved. Timesheet line copied');
     setTimeout(() => status(''), 2500);
@@ -1495,6 +1557,11 @@ function openEndSession(s, isReview = false) {
 
   if (!sheetBox.value) rebuild();
   update();
+  drawPlan();
+  // The plan for that week may not be loaded yet (Planning tab not opened): fetch it, then show the link
+  if (!isReview && typeof gpLoad === 'function' && typeof gpOpenBlocksOn === 'function' && gpOpenBlocksOn(s.date || todayIso()) === null) {
+    gpLoad(mondayOf(s.date || todayIso())).then(drawPlan).catch(() => {});
+  }
 }
 
 // ---------- hours ----------
