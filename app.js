@@ -1640,15 +1640,35 @@ function renderHours() {
   const listText = (c, list, label) => [`Week of ${shortDate(ws)} - ${c} ${label}`,
     ...list.map((e) => `${[e.ticket_id, e.task].filter(Boolean).join(' ')} - ${e._hours} h`),
     `Total ${round2(list.reduce((t, e) => t + e._hours, 0))} h`].join('\n');
-  const groupPanel = (title, groups, label, empty) => el('div', { class: 'panel' },
-    el('h3', {}, title),
-    groups.length ? groups.map(([c, list]) => el('div', { class: 'bill-group' },
-      el('div', { class: 'projects-head' },
-        el('strong', {}, `${c}: ${round2(list.reduce((t, e) => t + e._hours, 0))} h`),
-        copyButton(() => listText(c, list, label))),
-      el('ul', { class: 'bill-list' }, list.map((e) => el('li', {},
-        el('span', {}, [e.ticket_id, e.task].filter(Boolean).join(' ')),
-        el('span', { class: 'num' }, `${e._hours} h`)))))) : el('p', { class: 'meter-empty' }, empty));
+  // Edit mode: each entry gets a time type picker, so work can move between Billable and not billed
+  state.billEdit = state.billEdit || {};
+  const retype = async (e, type) => {
+    try {
+      status('Saving…');
+      await post('session', { action: 'log_edit', log_id: e.log_id, time_type: type });
+      const l = state.data.log.find((x) => x.log_id === e.log_id);
+      if (l) l.time_type = type;
+      render();
+      status(`${[e.ticket_id, e.task].filter(Boolean).join(' ')} is now ${type}`);
+      setTimeout(() => status(''), 1800);
+    } catch (ex) { status(`Could not save: ${ex.message}`); }
+  };
+  const groupPanel = (title, groups, label, empty) => {
+    const editing = self && state.billEdit[title];
+    return el('div', { class: `panel${editing ? ' bill-editing' : ''}` },
+      el('div', { class: 'projects-head' }, el('h3', {}, title),
+        self && groups.length ? el('button', { type: 'button', class: 'link', onclick: () => { state.billEdit[title] = !editing; render(); } }, editing ? 'Done' : 'Edit') : null),
+      editing ? el('p', { class: 'field-hint' }, 'Change an entry\'s type to move it between billed and not billed. It saves right away') : null,
+      groups.length ? groups.map(([c, list]) => el('div', { class: 'bill-group' },
+        el('div', { class: 'projects-head' },
+          el('strong', {}, `${c}: ${round2(list.reduce((t, e) => t + e._hours, 0))} h`),
+          copyButton(() => listText(c, list, label))),
+        el('ul', { class: 'bill-list' }, list.map((e) => el('li', {},
+          el('span', {}, [e.ticket_id, e.source === 'Calendar' ? `MEETING: ${e.task}` : e.task].filter(Boolean).join(' '), e.what_was_done && /^misc$/i.test(e.task) ? el('span', { class: 'bill-note' }, ` ${e.what_was_done}`) : null),
+          editing ? el('select', { class: 'inline-select', 'aria-label': `Time type for ${e.log_id}`, onchange: (ev) => retype(e, ev.target.value) },
+            ['Billable', 'Non-billable', 'Internal'].map((x) => el('option', { value: x, selected: e._type === x }, x))) : null,
+          el('span', { class: 'num' }, `${e._hours} h`)))))) : el('p', { class: 'meter-empty' }, empty));
+  };
 
   const noTime = w.entries.filter((e) => !e._hours).length;
 

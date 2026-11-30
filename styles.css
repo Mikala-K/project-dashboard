@@ -614,3 +614,7 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 .gp-loose { display: grid; gap: 4px; max-height: 180px; overflow: auto; font-size: 14px; }
 .gp-loose label { display: flex; gap: 8px; align-items: flex-start; text-align: left; justify-content: flex-start; }
 .gp-loose input { margin-top: 3px; flex: none; }
+.bill-editing .bill-list li { align-items: center; gap: 10px; }
+.bill-editing .bill-list select { max-width: 140px; }
+.bill-note { color: var(--ink-soft); font-size: 13px; }
+.bill-editing .bill-list li > span:first-child { flex: 1; }
