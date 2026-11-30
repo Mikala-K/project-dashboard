@@ -801,7 +801,7 @@ function showDialog(title, formKids, onSave, saveLabel, after, extraButtons = []
     el('h2', {}, title), ...formKids, err,
     el('div', { class: 'form-actions' },
       el('button', { type: 'button', class: 'secondary', onclick: () => dlg.close() }, 'Cancel'),
-      extraButtons.map((b) => el('button', { type: 'submit', class: 'secondary', value: b.value }, b.label)),
+      extraButtons.map((b) => el('button', { type: 'submit', class: `secondary ${b.cls || ''}`, value: b.value }, b.label)),
       el('button', { type: 'submit', class: 'primary' }, saveLabel)));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -910,11 +910,12 @@ function openTask({ task, project, parent }) {
   const parentT = t.parent_ticket ? d.tickets.find((x) => x.ticket_id === t.parent_ticket) : null;
   const relations = task ? el('div', { class: 'subtask-box' },
     parentT ? el('p', { class: 'form-sub' }, 'Subtask of ', el('button', { type: 'button', class: 'link', onclick: () => swapTo(() => openTask({ task: parentT })) }, `${parentT.ticket_id} ${parentT.task}`)) : null,
-    el('strong', {}, kids.length ? `${plural(kids.length, 'open subtask')}` : 'No open subtasks'),
+    el('strong', { class: 'subtask-count' }, kids.length ? `${plural(kids.length, 'open subtask')}` : 'No open subtasks'),
     kids.length ? el('ul', {}, kids.map((k) => el('li', {}, el('button', { type: 'button', class: 'link', onclick: () => swapTo(() => openTask({ task: k })) }, `${k.ticket_id} ${k.task}`), k.status !== 'Open' ? ` (${k.status})` : ''))) : null,
     el('button', { type: 'button', class: 'link', onclick: () => swapTo(() => openTask({ project: t.project, parent: t.ticket_id })) }, 'Add a subtask')) : null;
   const handoff = handoffFor(t);
   const hbox = handoffFields(t);
+  let completeAfter = false;
   const startAssignee = t.assignee ?? (task ? '' : d.user.name);
   hbox.setTo(startAssignee);
   const form = showDialog(task ? `Edit ${t.ticket_id}` : 'New task', [
@@ -944,7 +945,9 @@ function openTask({ task, project, parent }) {
     field('Notes', el('textarea', { name: 'notes', rows: 2 }, t.notes || '')),
     cats,
     task ? deleteTaskButton(t) : null,
-  ], async (v) => {
+  ], async (v, f, submitter) => {
+    // "Save and mark complete" saves the edits first, then opens the check-off popup
+    completeAfter = !!(task && submitter && submitter.value === 'complete');
     const hand = handoffValues(v, hbox);
     if (task) {
       // A new note to the same person sends them a fresh notification
@@ -964,7 +967,10 @@ function openTask({ task, project, parent }) {
       if (newId && Object.keys(extra).length) await post('ticket/update', { ticket_id: newId, ...extra });
     }
     status(task ? 'Task saved' : 'Task added');
-  }, task ? 'Save task' : 'Add task');
+  }, task ? 'Save task' : 'Add task', () => {
+    const fresh = completeAfter && state.data.tickets.find((x) => x.ticket_id === t.ticket_id);
+    if (fresh) openComplete(fresh);
+  }, task ? [{ value: 'complete', label: 'Save and mark complete', cls: 'complete-btn' }] : []);
 
   form.elements.assignee.addEventListener('change', (e) => hbox.setTo(e.target.value));
   // Picking a different project refreshes its milestones, possible parent tasks and categories

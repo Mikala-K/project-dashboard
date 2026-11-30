@@ -621,3 +621,8 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 .bill-note { color: var(--ink-soft); font-size: 13px; }
 .bill-editing .bill-list li > span:first-child { flex: 1; }
 .gp-chip-actions { flex: 1 1 100%; display: flex; gap: 12px; padding: 0 6px 4px; font-size: 12px; }
+.form-actions .complete-btn { margin-right: auto; border-color: #4fc3a1; color: #4fc3a1; }
+.subtask-box .subtask-count { display: block; margin-bottom: 6px; }
+.subtask-box > .link { display: inline-block; margin-top: 4px; }
+.gp-chip.done { opacity: .7; border-left-color: #4fc3a1; cursor: default; }
+.gp-chip.done .gp-chip-main { text-decoration: line-through; text-decoration-color: rgba(255,255,255,.35); cursor: default; }

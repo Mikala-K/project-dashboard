@@ -11,6 +11,10 @@ const gpHM = (m) => (m >= 1440 ? '24:00' : `${pad2(Math.floor(m / 60))}:${pad2(m
 const gpLen = (b) => Math.max(0, gpMin(b.end) - gpMin(b.start)) / 60;
 const gpIds = (b) => split(b.task_ids);
 const gpTicket = (id) => state.data.tickets.find((t) => t.ticket_id === id);
+// A task in a block that's been checked off since: its Log entry (newest), so the block can show it as done
+// (a repeating task reopens right away, so for it the check-off has to be on the block's day)
+const gpDoneLog = (id, b) => state.data.log.find((l) => l.ticket_id === id && l.source === 'Task'
+  && (!gpTicket(id) || (b && logDay(l) === b.date && (gpTicket(id) || {}).repeat)));
 const gpKey = (b) => `${b.date} ${b.start}`;
 const gpSort = (g) => g.blocks.sort((x, y) => gpKey(x).localeCompare(gpKey(y)));
 const gpNowMin = () => { const d = new Date(); return Math.ceil((d.getHours() * 60 + d.getMinutes()) / 30) * 30; };
@@ -47,7 +51,10 @@ function gpEst(t, seen = new Set()) {
   const subs = subtasksOf(t).filter((k) => k.status !== 'Done');
   return subs.length ? round2(subs.reduce((s, k) => s + gpEst(k, seen), 0)) : GP_DEFAULT_EST;
 }
-const gpBlockEst = (b) => round2(gpIds(b).reduce((s, id) => s + gpEst(gpTicket(id)), 0));
+const gpBlockEst = (b) => round2(gpIds(b).reduce((s, id) => {
+  const done = gpDoneLog(id, b);
+  return s + (done ? Number(done.actual_hours) || 0 : gpEst(gpTicket(id)));
+}, 0));
 
 // Tasks that can go into blocks: mine, open, not Backlog or Blocked, and no open subtasks (those get placed instead)
 function gpCandidates() {
@@ -171,14 +178,15 @@ function gpReflow(ws, ids, afterKey) {
   const later = g.blocks.filter((b) => !b.session_id && b.date >= today && gpKey(b) > afterKey).sort((x, y) => gpKey(x).localeCompare(gpKey(y)));
   for (const b of later) {
     if (!queue.length) break;
-    const all = [...gpIds(b).map(gpTicket).filter(Boolean), ...queue].sort(gpRank);
+    const doneIds = gpIds(b).filter((id) => gpDoneLog(id, b));
+    const all = [...gpIds(b).filter((id) => !doneIds.includes(id)).map(gpTicket).filter(Boolean), ...queue].sort(gpRank);
     const keep = []; const over = [];
-    let used = 0;
+    let used = doneIds.reduce((s, id) => s + (Number(gpDoneLog(id, b).actual_hours) || 0), 0);
     for (const t of all) {
       const est = gpEst(t);
       if (used + est <= gpLen(b) + 0.001) { keep.push(t); used += est; } else over.push(t);
     }
-    b.task_ids = keep.map((t) => t.ticket_id).join(', ');
+    b.task_ids = [...doneIds, ...keep.map((t) => t.ticket_id)].join(', ');
     queue = over;
   }
   return queue.map((t) => t.ticket_id); // these end up in "Tasks to place"
@@ -412,6 +420,7 @@ function gpChip(ws, t, from) {
     // Picked up: quick actions to open the task, or log progress and split off the rest
     g.sel === t.ticket_id ? el('div', { class: 'gp-chip-actions' },
       el('button', { type: 'button', class: 'link', onclick: () => openTask({ task: t }) }, 'Edit task'),
+      el('button', { type: 'button', class: 'link', onclick: () => { g.sel = null; openComplete(t); } }, 'Check off'),
       from !== null ? el('button', { type: 'button', class: 'link', onclick: () => gpSplit(ws, t, from) }, 'Split') : null) : null);
   // Double-click opens the task itself
   chip.querySelector('.gp-chip-main').addEventListener('dblclick', (e) => { e.preventDefault(); g.sel = null; openTask({ task: t }); });
@@ -611,7 +620,14 @@ function gamePlanPanel(ws) {
         el('p', { class: 'gp-fit' }, over ? `Tasks add up to ${fmtMins(est * 60)}, longer than this block` : `${fmtMins(est * 60)} of tasks planned`),
         overlaps(b) ? el('p', { class: 'gp-fit warn' }, 'Overlaps a busy time') : null,
         outside ? el('p', { class: 'gp-fit warn' }, 'Extends outside your preferred working hours') : null,
-        el('div', { class: 'gp-chips' }, gpIds(b).map(gpTicket).filter(Boolean).map((t) => gpChip(ws, t, i))),
+        el('div', { class: 'gp-chips' }, gpIds(b).map((id) => {
+          const l = gpDoneLog(id, b);
+          const t = gpTicket(id);
+          if (t && !l) return gpChip(ws, t, i);
+          return l ? el('div', { class: 'gp-chip done', title: l.what_was_done || 'Checked off' },
+            el('span', { class: 'gp-chip-main' }, '✓ ', el('strong', {}, id), ` ${l.task}`),
+            el('span', { class: 'gp-est' }, fmtMins((Number(l.actual_hours) || 0) * 60))) : null;
+        }).filter(Boolean)),
         g.sel && !gpIds(b).includes(g.sel) ? el('button', { type: 'button', class: 'link gp-here', onclick: () => gpMove(ws, g.sel, i) }, `Move ${g.sel} here`) : null,
         b.date >= today ? el('button', { type: 'button', class: 'link gp-bump', title: 'Move this block\'s work later in the week', onclick: () => gpBump(ws, i) }, 'Bump it') : null);
       card.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', `block:${i}`); e.dataTransfer.effectAllowed = 'move'; });
