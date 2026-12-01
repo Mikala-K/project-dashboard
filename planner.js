@@ -181,6 +181,12 @@ function gpDayScheduled(ws, day) {
   return round2(g.blocks.filter((b) => b.date === day).reduce((s, b) => s + gpLen(b), 0)
     + g.busy.filter((x) => x.date === day && gpIsMeeting(x)).reduce((s, x) => s + (gpMin(x.end) - gpMin(x.start)) / 60, 0));
 }
+// How many meetings a day holds (from the WIPP calendar busy times)
+function gpDayMeetings(ws, day) {
+  const g = (state.gp || {})[ws];
+  if (!g || !g.loaded) return null;
+  return g.busy.filter((x) => x.date === day && gpIsMeeting(x)).length;
+}
 // How many tasks a day holds: tasks in its planned blocks (open, done or progress) plus tasks in its finished sessions
 function gpDayTasks(ws, day) {
   const g = (state.gp || {})[ws];

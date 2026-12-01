@@ -68,7 +68,7 @@ function el(tag, attrs = {}, ...kids) {
 }
 const split = (s) => String(s || '').split(',').map((x) => x.trim()).filter(Boolean);
 const status = (msg) => { $('status-line').textContent = msg || ''; };
-const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const plural = (n, word) => `${n} ${n === 1 ? word : (/[^aeiou]y$/.test(word) ? `${word.slice(0, -1)}ie` : word)}${n === 1 ? '' : 's'}`;
 const idNum = (id) => Number(String(id || '').replace(/\D/g, '')) || 0;
 const statusRank = (s) => { const i = STATUS_ORDER.indexOf(s); return i < 0 ? 99 : i; };
 const toIso = (v) => {
@@ -1168,12 +1168,13 @@ const sessionsOf = (person) => (state.data.sessions || []).filter((s) => !s.pers
 const mySessions = () => sessionsOf(state.data.user.name);
 const liveSession = () => mySessions().find((s) => s.status === 'Open' || s.status === 'Paused') || null;
 const reviewSessions = () => mySessions().filter((s) => s.status === 'Needs review');
-// Log rows that belong to a session: tagged with it, or checked off after it started and not tagged yet
+// Log rows that belong to a session: tagged with it, or checked off after it started and not tagged yet.
+// Calendar meetings stay their own Log entries and never fold into a session
 function sessionLog(s) {
   if (!s) return [];
   const since = `${s.date} ${s.start}`;
   return state.data.log.filter((l) => l.session_id === s.session_id
-    || (!l.session_id && l.completed_by === state.data.user.name && String(l.completed_at || '') >= since));
+    || (!l.session_id && !['Calendar', 'Removed'].includes(l.source) && l.completed_by === state.data.user.name && String(l.completed_at || '') >= since));
 }
 function sessionMinutes(s) {
   const start = stampDate(`${s.date} ${s.start}`);
@@ -1326,7 +1327,8 @@ function openPause() {
 }
 
 const clientCode = (projectId) => (projectOf(projectId) || {}).client || 'WIPP';
-const typeOf = (l) => l.time_type || (state.data.tickets.find((t) => t.ticket_id === l.ticket_id) || {}).time_type || (projectOf(l.project) || {}).time_type || 'Billable';
+const typeOf = (l) => l.time_type
+  || (l.source === 'Calendar' ? (isSecondary(projectOf(l.project) || {}) ? 'Internal' : 'Non-billable') : '') || (state.data.tickets.find((t) => t.ticket_id === l.ticket_id) || {}).time_type || (projectOf(l.project) || {}).time_type || 'Billable';
 
 // Recap: one line per project. Timesheet line: one combined line, "CLIENT - item, item" per client, no periods.
 function buildRecap(items) {
@@ -1693,7 +1695,8 @@ function renderHours() {
   const segs = [...TIME_TYPES.map((t) => [t, w.byType[t]]), ...(capped ? [['Planned', planGray], ['Not planned', unplanned]] : [])].filter(([, h]) => h > 0);
   const barTotal = capped ? (Math.max(set.capacity, w.total) || 1) : (w.total || 1);
   const bar = el('div', { class: 'week-bar', role: 'img', 'aria-label': `${w.total} of ${available} hours logged` },
-    segs.map(([t, h]) => el('div', { class: 'week-seg', 'data-type': t, style: `flex: ${h} 1 0`, title: `${t}: ${h} h` },
+    segs.map(([t, h]) => el('button', { type: 'button', class: 'week-seg', 'data-type': t, style: `flex: ${h} 1 0`, title: `${t}: ${h} h. Click to see what's in it`,
+      onclick: () => openTypeBreakdown(t, ws, person) },
       (h / barTotal) > 0.07 ? el('span', {}, `${round2(h)}`) : null)));
 
   // Framework rows come from the person's plan (same three buckets); no-cap plans compare shares of logged time
@@ -1731,10 +1734,14 @@ function renderHours() {
     const sched = self && typeof gpDayScheduled === 'function' ? gpDayScheduled(ws, day) : null;
     const main = sched || h;
     const n = self && typeof gpDayTasks === 'function' ? gpDayTasks(ws, day) : null;
+    // Meetings: from the calendar when the plan is loaded, otherwise the meetings already in the Log
+    const planMeets = self && typeof gpDayMeetings === 'function' ? gpDayMeetings(ws, day) : null;
+    const m = planMeets !== null ? planMeets : w.entries.filter((e) => e._day === day && e.source === 'Calendar').length;
+    const sub = [n ? plural(n, 'task') : '', m ? `${m} ${m === 1 ? 'mtg' : 'mtgs'}` : ''].filter(Boolean).join(', ');
     return el('div', { class: `day${day === todayIso() ? ' today' : ''}` },
       el('span', { class: 'day-name' }, parseIso(day).toLocaleDateString('en-US', { weekday: 'short' })),
       el('strong', {}, main ? `${main} h` : '–'),
-      n ? el('span', { class: 'day-sess' }, plural(n, 'task')) : null);
+      sub ? el('span', { class: 'day-sess' }, sub) : null);
   }));
 
   // By project
@@ -1769,6 +1776,7 @@ function renderHours() {
     `Total ${round2(list.reduce((t, e) => t + e._hours, 0))} h`].join('\n');
   // Edit mode: each entry gets a time type picker, so work can move between Billable and not billed
   state.billEdit = state.billEdit || {};
+  state.billShut = state.billShut || {};
   const retype = async (e, type) => {
     try {
       status('Saving…');
@@ -1786,10 +1794,13 @@ function renderHours() {
       el('div', { class: 'projects-head' }, el('h3', {}, title),
         self && groups.length ? el('button', { type: 'button', class: 'link', onclick: () => { state.billEdit[title] = !editing; render(); } }, editing ? 'Done' : 'Edit') : null),
       editing ? el('p', { class: 'field-hint' }, 'Change an entry\'s type to move it between billed and not billed. It saves right away') : null,
-      groups.length ? groups.map(([c, list]) => el('div', { class: 'bill-group' },
-        el('div', { class: 'projects-head' },
+      groups.length ? groups.map(([c, list]) => el('details', { class: 'bill-group', open: !state.billShut[`${title}|${c}`],
+        ontoggle: (ev) => { state.billShut[`${title}|${c}`] = !ev.target.open; } },
+        el('summary', { class: 'bill-sum' },
           el('strong', {}, `${c}: ${round2(list.reduce((t, e) => t + e._hours, 0))} h`),
-          copyButton(() => listText(c, list, label))),
+          el('span', { class: 'bill-count' }, plural(list.length, 'entry')),
+          // Copying shouldn't open or close the list
+          el('span', { class: 'bill-copy', onclick: (ev) => ev.preventDefault() }, copyButton(() => listText(c, list, label)))),
         el('ul', { class: 'bill-list' }, list.map((e) => el('li', {},
           el('span', {}, [e.ticket_id, e.source === 'Calendar' ? `MEETING: ${e.task}` : e.task].filter(Boolean).join(' '), e.what_was_done && /^misc$/i.test(e.task) ? el('span', { class: 'bill-note' }, ` ${e.what_was_done}`) : null),
           editing ? el('select', { class: 'inline-select', 'aria-label': `Time type for ${e.log_id}`, onchange: (ev) => retype(e, ev.target.value) },
@@ -1822,7 +1833,8 @@ function renderHours() {
         self ? el('button', { type: 'button', class: 'link', onclick: () => openHoursSetup() }, 'Preferences') : null),
       set.notes ? el('p', { class: 'field-hint' }, set.notes) : null,
       w.total || capped ? bar : null,
-      el('div', { class: 'legend' }, [...TIME_TYPES, ...(capped ? ['Planned', 'Not planned'] : [])].map((t) => el('span', { 'data-type': t }, t))),
+      el('div', { class: 'legend' }, [...TIME_TYPES, ...(capped ? ['Planned', 'Not planned'] : [])].map((t) =>
+        el('button', { type: 'button', class: 'legend-item', 'data-type': t, onclick: () => openTypeBreakdown(t, ws, person) }, t))),
       dayRow,
       noTime ? el('p', { class: 'field-hint' }, `${plural(noTime, 'entry')} this week ${noTime === 1 ? 'has' : 'have'} no time. Add it with Edit in the Log.`) : null),
     set.setUp ? el('div', { class: 'panel' },
@@ -1838,19 +1850,68 @@ function renderHours() {
     el('div', { class: 'page-grid' },
       groupPanel('Billable by client', clientGroups('Billable', false), 'billable', 'No billable time this week yet.'),
       groupPanel('Not billed on client projects', clientGroups(['Non-billable', 'Internal'], true), 'not billed (meetings, internal)', 'No unbilled time on client projects this week.')),
-    el('div', { class: 'panel' },
-      el('h3', {}, 'Sessions'),
-      w.sessions.length ? el('ol', { class: 'log-list' }, w.sessions.map((s) => el('li', { class: 'log-item' },
-        el('div', { class: 'log-head' },
-          el('strong', {}, `${shortDate(s.date)}, ${clock(s.start)} to ${clock(s.end)}`),
-          el('span', {}, [`${s.hours} h`, s.status === 'Needs review' ? 'Needs review' : ''].filter(Boolean).join(', '))),
-        el('div', { class: 'card-actions' },
-          s.timesheet_line ? copyButton(() => s.timesheet_line, 'Copy timesheet snippet') : null,
-          self ? el('button', { type: 'button', class: 'link', onclick: () => openEndSession(s, true) }, 'Review session details') : null)))) : el('p', { class: 'meter-empty' }, 'No finished sessions this week.')),
   ].filter(Boolean));
   // The game plan sits right under "This week" (your own hours only)
   const weekPanel = [...view.querySelectorAll('.panel')].find((p) => (p.querySelector('h3') || {}).textContent === 'This week');
   if (self && weekPanel && typeof gamePlanPanel === 'function') weekPanel.after(gamePlanPanel(ws));
+}
+
+// Click a color in the week bar (or its label): what makes up that time this week, with a quick type switch
+function openTypeBreakdown(type, ws, person = state.data.user.name) {
+  const dlg = $('dialog');
+  const self = person === state.data.user.name;
+  const label = (e) => [e.ticket_id, e.source === 'Calendar' ? `MEETING: ${e.task}` : e.task].filter(Boolean).join(' ');
+  const dayName = (d) => parseIso(d).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+  const close = el('button', { type: 'button', class: 'secondary', onclick: () => dlg.close() }, 'Close');
+  const draw = () => {
+    const w = weekData(ws, person);
+    let body;
+    if (type === 'Planned' || type === 'Not planned') {
+      const g = (state.gp || {})[ws];
+      const blocks = g && g.loaded ? g.blocks.filter((b) => !b.session_id).sort((a, b) => `${a.date}${a.start}`.localeCompare(`${b.date}${b.start}`)) : [];
+      const today = todayIso();
+      const nowM = new Date().getHours() * 60 + new Date().getMinutes();
+      const meets = g && g.loaded ? g.busy.filter((x) => gpIsMeeting(x) && (x.date > today || (x.date === today && gpMin(x.end) > nowM))) : [];
+      body = type === 'Not planned'
+        ? [el('p', {}, 'Hours toward your weekly target that no plan block or meeting covers yet. Generate the plan or add blocks in the game plan to fill them.')]
+        : !blocks.length && !meets.length ? [el('p', { class: 'meter-empty' }, 'Nothing planned and not logged yet. Open the game plan to load or generate this week.')]
+          : [el('ul', { class: 'bill-list' },
+            blocks.map((b) => el('li', {}, el('span', {}, `${dayName(b.date)}, ${clock(b.start)}: ${gpFocus(b) || 'Work block'}`), el('span', { class: 'num' }, `${round2(gpLen(b))} h`))),
+            meets.map((x) => el('li', {}, el('span', {}, `${dayName(x.date)}, ${clock(x.start)}: MEETING: ${String(x.source).replace(/^Meeting: /, '')}`), el('span', { class: 'num' }, `${round2((gpMin(x.end) - gpMin(x.start)) / 60)} h`))))];
+    } else {
+      const list = w.entries.filter((e) => e._type === type).sort((a, b) => String(a.completed_at).localeCompare(String(b.completed_at)));
+      const byProj = new Map();
+      list.forEach((e) => { if (!byProj.has(e.project)) byProj.set(e.project, []); byProj.get(e.project).push(e); });
+      body = !list.length ? [el('p', { class: 'meter-empty' }, `No ${type} time logged this week.`)]
+        : [...byProj].map(([pid, items]) => el('div', { class: 'bill-group' },
+          el('div', { class: 'projects-head' }, el('strong', {}, (projectOf(pid) || {}).display_name || pid || 'No project'),
+            el('span', {}, `${round2(items.reduce((t, e) => t + e._hours, 0))} h`)),
+          el('ul', { class: 'bill-list type-list' }, items.map((e) => el('li', {},
+            el('span', { class: 'type-day' }, dayName(e._day)),
+            self ? el('button', { type: 'button', class: 'link type-open', title: 'Open this entry', onclick: () => swapTo(() => openLogEdit(state.data.log.find((l) => l.log_id === e.log_id) || e)) }, label(e))
+              : el('span', { class: 'type-open' }, label(e)),
+            self ? el('select', { class: 'inline-select', 'aria-label': `Time type for ${e.log_id}`, onchange: async (ev) => {
+              const to = ev.target.value;
+              try {
+                status('Saving…');
+                await post('session', { action: 'log_edit', log_id: e.log_id, time_type: to });
+                const l = state.data.log.find((x) => x.log_id === e.log_id);
+                if (l) l.time_type = to;
+                render(); draw();
+                status(`${label(e)} is now ${to}`); setTimeout(() => status(''), 1800);
+              } catch (ex) { status(`Could not save: ${ex.message}`); }
+            } }, TIME_TYPES.map((x) => el('option', { value: x, selected: e._type === x }, x))) : null,
+            el('span', { class: 'num' }, `${e._hours} h`))))));
+    }
+    const total = type === 'Planned' || type === 'Not planned' ? null : round2(w.byType[type] || 0);
+    dlg.replaceChildren(el('div', { class: 'form type-break', 'data-type': type },
+      el('h2', {}, el('span', { class: 'legend-item static', 'data-type': type }, type), total !== null ? ` ${total} h this week` : ''),
+      self && total !== null ? el('p', { class: 'field-hint' }, 'Click an entry to open it, or switch its type right here. It saves right away') : null,
+      ...body,
+      el('div', { class: 'form-actions' }, close)));
+  };
+  draw();
+  if (!dlg.open) dlg.showModal();
 }
 
 // Preferences: weekly target (or no cap), framework percent ranges, and work windows for the game planner
