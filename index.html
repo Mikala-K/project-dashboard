@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, viewport-fit=cover">
   <title>Project Dashboard</title>
   <meta name="theme-color" content="#0b0c14">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -13,7 +13,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Oswald:wght@400;500;600&family=Nunito+Sans:opsz,wght@6..12,400;6..12,600;6..12,700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=s29">
+  <link rel="stylesheet" href="styles.css?v=s30">
 </head>
 <body>
   <header class="top">
@@ -24,7 +24,7 @@
         <button class="top-btn session-start" id="session-btn" type="button" hidden>Start session</button>
         <button class="top-btn solid" id="new-task" type="button">New task</button>
         <button class="top-btn" id="new-project" type="button">New project</button>
-        <button class="top-btn" id="refresh" type="button">Refresh</button>
+        <button class="top-btn icon-btn" id="refresh" type="button" aria-label="Refresh" title="Refresh"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 3v5h5"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 21v-5h-5"/></svg></button>
       </div>
     </div>
     <nav class="tabs" aria-label="Views">
@@ -76,6 +76,10 @@
     <section class="view" id="view-tasks" aria-labelledby="tasks-title" hidden>
       <div class="projects-head">
         <h2 id="tasks-title">All tasks</h2>
+        <div class="table-zoom" role="group" aria-label="Table size">
+          <button type="button" class="top-btn" id="zoom-out" aria-label="Smaller table text" title="Smaller">A−</button>
+          <button type="button" class="top-btn" id="zoom-in" aria-label="Larger table text" title="Larger">A+</button>
+        </div>
         <label class="switch"><input type="checkbox" id="ticketing"> Ticketing mode</label>
       </div>
       <div class="filters" id="task-filters"></div>
@@ -106,7 +110,7 @@
   <dialog id="dialog" class="dialog"></dialog>
 
   <p class="status-line" id="status-line" role="status"></p>
-  <script src="app.js?v=s29"></script>
-  <script src="planner.js?v=s29"></script>
+  <script src="app.js?v=s30"></script>
+  <script src="planner.js?v=s30"></script>
 </body>
 </html>

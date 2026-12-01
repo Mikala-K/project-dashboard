@@ -179,7 +179,23 @@ function gpDayScheduled(ws, day) {
   const g = (state.gp || {})[ws];
   if (!g || !g.loaded) return null;
   return round2(g.blocks.filter((b) => b.date === day).reduce((s, b) => s + gpLen(b), 0)
-    + g.busy.filter((x) => x.date === day && gpIsMeeting(x)).reduce((s, x) => s + (gpMin(x.end) - gpMin(x.start)) / 60, 0));
+    + g.busy.filter((x) => x.date === day && gpIsMeeting(x)).reduce((s, x) => s + (gpMin(x.end) - gpMin(x.start)) / 60, 0)
+    + gpLooseOn(ws, day).reduce((s, l) => s + (Number(l.actual_hours) || 0), 0));
+}
+// Standalone Log entries (checked off outside any session, not meetings) that no plan block on that day already shows
+function gpLooseOn(ws, day) {
+  const g = (state.gp || {})[ws];
+  const dayBlocks = g ? g.blocks.filter((b) => b.date === day) : [];
+  const shownIds = new Set(dayBlocks.flatMap(gpIds));
+  return state.data.log.filter((l) => l.completed_by === state.data.user.name && !l.session_id && !['Calendar', 'Removed'].includes(l.source)
+    && logDay(l) === day && !shownIds.has(l.ticket_id) && !shownIds.has(l.log_id));
+}
+// Clock span for a standalone entry: it ends at its check-off time and runs as long as its logged time
+function gpLooseSpan(l) {
+  const end = (stampOf(l.completed_at).slice(11) || '00:00');
+  const mins = Math.round((Number(l.actual_hours) || 0) * 60);
+  const s = Math.max(0, gpMin(end) - mins);
+  return [gpHM(s), end, mins];
 }
 // How many meetings a day holds (from the WIPP calendar busy times)
 function gpDayMeetings(ws, day) {
@@ -196,6 +212,7 @@ function gpDayTasks(ws, day) {
     gpIds(b).forEach((id) => { const piece = gpPiece(id); const tid = piece ? piece.ticket_id : (/^L-/.test(id) ? '' : id); if (tid) ids.add(tid); });
     if (b.session_id) state.data.log.filter((l) => l.session_id === b.session_id && l.ticket_id).forEach((l) => ids.add(l.ticket_id));
   });
+  gpLooseOn(ws, day).forEach((l) => { if (l.ticket_id) ids.add(l.ticket_id); });
   return ids.size;
 }
 // Planned hours still ahead this week, by time type (task estimates in blocks from today on)
@@ -647,6 +664,12 @@ function gamePlanPanel(ws) {
     const items = [];
     g.busy.filter((x) => x.date === day).forEach((x) => items.push({ at: x.start, node: el('div', { class: gpIsMeeting(x) ? 'gp-meeting' : 'gp-busy' },
       `${clock(x.start)} to ${x.end === '24:00' ? 'midnight' : clock(x.end)}`, el('span', {}, gpIsMeeting(x) ? x.source.replace(/^Meeting: /, 'Meeting: ') : 'Busy')) }));
+    // One-off check-offs outside any session show like meetings and sessions do
+    gpLooseOn(ws, day).forEach((l) => {
+      const [st, en, mins] = gpLooseSpan(l);
+      items.push({ at: st, node: el('a', { class: 'gp-oneoff', href: `#log/${l.log_id}`, title: l.what_was_done || 'Checked off outside a session' },
+        `${clock(st)} to ${clock(en)}`, el('span', {}, `Done: ${[l.ticket_id, l.task].filter(Boolean).join(' ')}${mins ? `, ${fmtMins(mins)}` : ''}`)) });
+    });
     sessions.filter((s) => s.date === day).forEach((s) => items.push({ at: s.start, node: el('a', { class: 'gp-session', href: `#log/${s.session_id}` },
       `Session ${clock(s.start)}${s.end ? ` to ${clock(s.end)}` : ''}`, el('span', {}, s.hours ? `${s.hours} h worked` : s.status)) }));
     // Open time inside the day's windows: drop a block or a task here
@@ -702,8 +725,7 @@ function gamePlanPanel(ws) {
       items.push({ at: b.start, node: card });
     });
     items.sort((a, b) => String(a.at).localeCompare(String(b.at)));
-    const dayPlanned = round2(g.blocks.filter((b) => b.date === day).reduce((s, b) => s + gpLen(b), 0)
-      + g.busy.filter((x) => x.date === day && gpIsMeeting(x)).reduce((s, x) => s + (gpMin(x.end) - gpMin(x.start)) / 60, 0));
+    const dayPlanned = gpDayScheduled(ws, day);
     return el('div', { class: `gp-day${day === today ? ' today' : ''}${day < today ? ' past' : ''}` },
       el('div', { class: 'gp-day-head' }, el('strong', {}, parseIso(day).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })),
         el('span', {}, dayPlanned ? `${dayPlanned} h` : !gpMain(day) ? 'Off' : '')),

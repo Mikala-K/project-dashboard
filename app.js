@@ -465,26 +465,38 @@ function meter(p) {
 }
 
 // ---------- maintenance ----------
-function maintenanceLoad(p) {
-  const hrs = Number(p.weekly_hours);
-  if (hrs > 0) return Math.min(1, hrs / 40);
-  return Math.min(1, (p.open_tickets || 0) / 10);
+// Maintenance gauge: 100% means everything is handled. Each open task takes 10% off, so 10 or more reads 0%.
+// A repeating check-in doesn't count until the day before it's due
+function maintenanceOpen(p) {
+  const tomorrow = addDays(todayIso(), 1);
+  return tasksOfProject(p.project_id).filter((t) => t.status !== 'Backlog' && t.status !== 'Done' && t.status !== 'Canceled'
+    && !(t.repeat && toIso(t.due_date) && toIso(t.due_date) > tomorrow));
 }
+const maintenanceScore = (n) => Math.max(0, 100 - n * 10);
 const STAGES = [
-  [0.5, 'heavy', 'Needs daily attention', 'Lots of open work. Plan time for it most days.'],
-  [0.25, 'steady', 'A few check-ins per week', 'Several open tasks. Check in a few times a week.'],
-  [0.1, 'light', 'Weekly check-in', 'A handful of tasks. One check-in a week covers it.'],
-  [0, 'cruise', 'Low upkeep', 'Little to no open work. Check in as needed.'],
+  [10, 'overload', 'Needs active attention', 'Lots of open work here. Consider switching this project to Active until it\'s back in maintenance.'],
+  [8, 'high', 'High maintenance', 'A high number of open tasks. Raise the priority on a few to clear them sooner.'],
+  [4, 'moderate', 'Moderate maintenance', 'Several open tasks. Check in a few times a week.'],
+  [1, 'low', 'Low maintenance', 'Worth a glance a couple times a week.'],
+  [0, 'solid', 'Solid', 'Everything is handled.'],
 ];
-const stageFor = (load) => STAGES.find(([min]) => load >= min);
-function gauge(load) {
-  const [, stage, label] = stageFor(load);
-  return el('div', { class: 'gauge', 'data-stage': stage, role: 'img', 'aria-label': `Maintenance load ${Math.round(load * 100)}%, ${label}` },
-    el('span', {}, `${Math.round(load * 100)}%`));
+const stageFor = (n) => STAGES.find(([min]) => n >= min);
+function gauge(n) {
+  const [, stage, label] = stageFor(n);
+  const score = maintenanceScore(n);
+  return el('div', { class: 'gauge', 'data-stage': stage, role: 'img', 'aria-label': `Maintenance ${score}% handled, ${label}` },
+    el('span', {}, `${score}%`));
 }
 function maintenanceRow(p) {
-  const load = maintenanceLoad(p);
-  const [, , label, detail] = stageFor(load);
+  const n = p._previewOpen !== undefined ? p._previewOpen : maintenanceOpen(p).length;
+  let [, , label, detail] = stageFor(n);
+  // All clear: point at the next check-in, or ask for one
+  if (!n && p._previewOpen === undefined) {
+    const repeats = tasksOfProject(p.project_id).filter((t) => t.repeat).sort((a, b) => String(toIso(a.due_date)).localeCompare(String(toIso(b.due_date))));
+    detail = repeats.length
+      ? `Everything is handled. Next check-in${toIso(repeats[0].due_date) ? ` ${shortDate(toIso(repeats[0].due_date))}` : ''}: ${repeats[0].task}`
+      : el('span', { class: 'maint-ask' }, 'No recurring check-in is set for this maintenance project. Add a recurring task, or mark the project Done.');
+  }
   const last = p.segments && p.segments.length ? p.segments[p.segments.length - 1].milestone : '';
   // No milestones means an ongoing catch-all project (like WIPP General), not a finished build
   const ongoing = !last;
@@ -493,14 +505,14 @@ function maintenanceRow(p) {
     el('div', { class: 'maint-done' },
       el('div', { class: 'maint-arrow' }, el('span', {}, ongoing ? 'Ongoing' : 'Complete')),
       el('p', { class: 'maint-caption' }, ongoing ? 'Ongoing, no milestones' : `${phase} complete, in maintenance mode`)),
-    el('div', { class: 'maint-gauge' }, gauge(load), el('div', { class: 'gauge-text' }, el('strong', {}, label), detail)),
+    el('div', { class: 'maint-gauge' }, gauge(n), el('div', { class: 'gauge-text' }, el('strong', {}, label), detail)),
   );
 }
 function maintenancePreview() {
   const base = projectOf('P-001') || { segments: [] };
-  return [0.6, 0.35, 0.15, 0.05].map((load) => projectCard({
-    ...base, project_id: `preview-${load}`, display_name: `Preview - ${stageFor(load)[2]}`,
-    status: 'Maintenance', notes: 'Sample card, only shown with the preview link', weekly_hours: load * 40,
+  return [12, 8, 5, 2, 0].map((n) => projectCard({
+    ...base, project_id: `preview-${n}`, display_name: `Preview - ${stageFor(n)[2]}`, _previewOpen: n,
+    status: 'Maintenance', notes: 'Sample card, only shown with the preview link',
     open_tickets: 0, tools: '', members: '',
   }));
 }
@@ -595,6 +607,15 @@ function renderTasks() {
     sel('category', 'Category', [['', 'All categories'], ...cats.map((c) => [c, c])]),
   );
   $('ticketing').checked = state.ticketing;
+  // Unassigned count by the title: one click shows just those, in ticketing mode so they can be assigned
+  const unassigned = d.tickets.filter((t) => !String(t.assignee || '').trim()).length;
+  $('tasks-title').parentElement.querySelectorAll('.unassigned-pill').forEach((n) => n.remove());
+  if (unassigned) {
+    const showing = f.assignee === '-' && state.ticketing;
+    $('tasks-title').after(el('button', { type: 'button', class: `unassigned-pill${showing ? ' on' : ''}`, title: showing ? 'Show everyone again' : 'Show only unassigned tasks, in ticketing mode',
+      onclick: () => { if (showing) { f.assignee = ''; } else { f.assignee = '-'; state.ticketing = true; } render(); } },
+    `${unassigned} unassigned`, showing ? ' ×' : ''));
+  }
 
   const ids = openIds();
   const match = (t) => (!f.project || t.project === f.project)
@@ -673,6 +694,38 @@ function renderTasks() {
 function logList(entries, showProject) {
   return el('ol', { class: 'log-list' }, entries.map((l) => logItem(l, showProject)));
 }
+// A button that needs a second click within 4 seconds to run (no browser confirm boxes)
+function armButton(label, confirmLabel, run, cls = 'link remove') {
+  const btn = el('button', { type: 'button', class: cls }, label);
+  let armed = false;
+  btn.addEventListener('click', async () => {
+    if (!armed) { armed = true; btn.textContent = confirmLabel; setTimeout(() => { armed = false; btn.textContent = label; }, 4000); return; }
+    btn.disabled = true;
+    try { await run(); } catch (ex) { btn.disabled = false; status(`Could not save: ${ex.message}`); }
+  });
+  return btn;
+}
+// Removes one Log entry. A closed task stays closed; only its Log entry goes
+async function deleteLogEntry(l) {
+  await post('session', { action: 'log_delete', log_id: l.log_id });
+  if ($('dialog').open) $('dialog').close();
+  await load();
+  status('Entry deleted'); setTimeout(() => status(''), 1500);
+}
+const deleteEntryButton = (l) => armButton('Delete entry',
+  l.ticket_id && l.source !== 'Partial' ? 'Delete? The task stays closed. Click again' : 'Delete? Click again', () => deleteLogEntry(l));
+// Removes a session: extras go with it, task check-offs stay in the Log as standalone entries, its plan block unlocks
+async function deleteSession(s) {
+  await post('session', { action: 'session_delete', session_id: s.session_id });
+  for (const [ws, g] of Object.entries(state.gp || {})) {
+    const b = (g.blocks || []).find((x) => x.session_id === s.session_id);
+    if (b && typeof gpChanged === 'function') { b.session_id = ''; b.status = 'planned'; g.msg = `${s.session_id} deleted. Its block is open again; push to update your calendar.`; gpChanged(ws); }
+  }
+  if ($('dialog').open) $('dialog').close();
+  await load();
+  status(`${s.session_id} deleted`); setTimeout(() => status(''), 1500);
+}
+
 function logItem(l, showProject) {
   return el('li', { class: 'log-item' },
     el('div', { class: 'log-head' },
@@ -682,13 +735,15 @@ function logItem(l, showProject) {
       el('span', { class: 'type-chip', 'data-type': typeOf(l) }, typeOf(l)),
       l.source === 'Calendar' || l.source === 'Extra' ? el('span', { class: 'type-chip' }, l.source === 'Calendar' ? 'From calendar' : 'Session extra') : null),
     showProject ? el('p', { class: 'log-project' }, projectName(l.project)) : null,
-    l.completed_by === state.data.user.name ? el('button', { type: 'button', class: 'link log-edit', onclick: () => openLogEdit(l) }, 'Edit') : null,
     l.what_was_done ? el('p', { class: 'log-summary' }, l.what_was_done) : null,
     l.handoff ? el('p', { class: 'task-handoff' }, `Handed off. ${l.handoff}`) : null,
     l.est_hours !== undefined && l.est_hours !== '' && l.actual_hours !== '' ? el('p', { class: 'log-est' }, `Estimated ${fmtMins(Number(l.est_hours) * 60)}, took ${fmtMins(Number(l.actual_hours) * 60)}`) : null,
     el('dl', { class: 'log-notes' },
       l.what_changed ? [el('dt', {}, 'Changed or found'), el('dd', {}, l.what_changed)] : null,
       l.next_steps ? [el('dt', {}, 'Next'), el('dd', {}, l.next_steps)] : null),
+    l.completed_by === state.data.user.name ? el('div', { class: 'card-actions log-actions' },
+      el('button', { type: 'button', class: 'link', onclick: () => openLogEdit(l) }, 'Edit entry'),
+      deleteEntryButton(l)) : null,
   );
 }
 
@@ -720,7 +775,8 @@ function sessionGroup(s, entries, isLive) {
     el('div', { class: 'card-actions' },
       s.timesheet_line ? copyButton(() => s.timesheet_line, 'Copy timesheet snippet') : null,
       isLive ? el('button', { type: 'button', class: 'link', onclick: () => openEndSession(s) }, 'End session')
-        : el('button', { type: 'button', class: 'link', onclick: () => openEndSession(s, true) }, 'Review session details')),
+        : el('button', { type: 'button', class: 'link', onclick: () => openEndSession(s, true) }, 'Review session details'),
+      isLive ? null : armButton('Delete session', 'Delete session? Its tasks stay in the Log. Click again', () => deleteSession(s))),
     entries.length ? el('ol', { class: 'log-list nested' }, entries.map((l) => logItem(l, false)))
       : el('p', { class: 'meter-empty' }, 'Nothing checked off in this session yet.'));
   box.addEventListener('toggle', () => { if (box.open) state.openSessions.add(s.session_id); else state.openSessions.delete(s.session_id); });
@@ -1058,15 +1114,12 @@ function openParentPrompt(id) {
 function openLogEdit(l) {
   const p = projectOf(l.project) || {};
   const loose = !l.ticket_id;
-  const removable = l.source === 'Extra' || l.source === 'Calendar';
+  const removable = l.completed_by === state.data.user.name;
   showDialog('Edit log entry', [
     loose ? field('What was it', el('input', { name: 'task', value: l.task || '' }))
       : el('p', { class: 'form-sub' }, [l.ticket_id, l.task].filter(Boolean).join(' ')),
     loose ? field('Project', select('project', sortProjects([...state.data.projects]).map((x) => [x.project_id, x.display_name]), l.project)) : null,
-    removable ? el('button', { type: 'button', class: 'link remove', onclick: async () => {
-      if (!confirmInline(`Remove ${l.task} from the Log?`)) return;
-      try { await post('session', { action: 'log_delete', log_id: l.log_id }); $('dialog').close(); await load(); status('Entry removed'); } catch (ex) { status(`Could not remove: ${ex.message}`); }
-    } }, 'Remove this entry') : null,
+    removable ? armButton('Remove this entry', l.ticket_id && l.source !== 'Partial' ? 'Remove? The task stays closed. Click again' : 'Remove? Click again', () => deleteLogEntry(l)) : null,
     field('Summary or findings', el('textarea', { name: 'what_was_done', rows: 4 }, l.what_was_done || '')),
     el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Time spent'), timeStepper('actual_hours', l.actual_hours === '' ? 0 : l.actual_hours)),
     field('Time type', select('time_type', [['', `Project default (${p.time_type || 'Billable'})`], ...TIME_TYPES.map((x) => [x, x])], l.time_type || '')),
@@ -1904,13 +1957,14 @@ function openTypeBreakdown(type, ws, person = state.data.user.name) {
             el('span', { class: 'num' }, `${e._hours} h`))))));
     }
     const total = type === 'Planned' || type === 'Not planned' ? null : round2(w.byType[type] || 0);
-    dlg.replaceChildren(el('div', { class: 'form type-break', 'data-type': type },
+    dlg.replaceChildren(dialogX(), el('div', { class: 'form type-break', 'data-type': type },
       el('h2', {}, el('span', { class: 'legend-item static', 'data-type': type }, type), total !== null ? ` ${total} h this week` : ''),
       self && total !== null ? el('p', { class: 'field-hint' }, 'Click an entry to open it, or switch its type right here. It saves right away') : null,
       ...body,
       el('div', { class: 'form-actions' }, close)));
   };
   draw();
+  dlg.classList.add('wide');
   if (!dlg.open) dlg.showModal();
 }
 
@@ -2038,7 +2092,10 @@ function renderWeekStrip(view) {
     el('div', {}, el('h2', {}, 'This week'), el('span', { class: 'week-sub' }, `${shortDate(ws)} to ${shortDate(addDays(ws, 6))}`)),
     el('div', { class: 'pace-wrap' },
       el('div', { class: 'pace', role: 'img', 'aria-label': available ? `${worked} of ${available} hours` : `${worked} hours logged` },
-        el('div', { class: 'pace-fill', style: `width: calc(${pct}% - 6px)` }))),
+        // Same colors as the Planning tab: each time type, then any running session time not logged yet
+        el('div', { class: 'pace-segs', style: `width: calc(${pct}% - 6px)` },
+          [...TIME_TYPES.map((t) => [t, w.byType[t] || 0]), ['Session', round2(Math.max(0, worked - w.total))]].filter(([, x]) => x > 0)
+            .map(([t, x]) => el('div', { class: 'pace-seg', 'data-type': t, style: `flex: ${x} 1 0`, title: `${t}: ${round2(x)} h` }))))),
     el('div', { class: 'week-num' }, `${worked}`, el('small', {}, available ? `of ${available} h` : 'h logged'))));
 }
 
@@ -2122,6 +2179,18 @@ $('next-fold').addEventListener('click', () => {
 });
 $('session-btn').addEventListener('click', () => sessionAction('start'));
 $('refresh').addEventListener('click', () => load());
+// Table size: shrinks or grows just the task table so more fits on a phone, without the page drifting off the screen
+(function tableZoom() {
+  const steps = [0.6, 0.7, 0.8, 0.9, 1];
+  let z = 1;
+  try { z = Number(localStorage.getItem('pd_table_zoom')) || 1; } catch (e) { /* ignore */ }
+  const apply = () => { $('task-table').style.zoom = z === 1 ? '' : String(z); $('zoom-in').disabled = z >= 1; $('zoom-out').disabled = z <= steps[0];
+    try { localStorage.setItem('pd_table_zoom', String(z)); } catch (e) { /* ignore */ } };
+  const move = (d) => { const i = steps.indexOf(z); z = steps[Math.max(0, Math.min(steps.length - 1, (i < 0 ? steps.length - 1 : i) + d))]; apply(); };
+  $('zoom-out').addEventListener('click', () => move(-1));
+  $('zoom-in').addEventListener('click', () => move(1));
+  apply();
+}());
 $('new-task').addEventListener('click', () => state.data && openTask({}));
 $('new-project').addEventListener('click', () => state.data && openProject(null));
 $('ticketing').addEventListener('change', (e) => { state.ticketing = e.target.checked; render(); });
@@ -2138,3 +2207,19 @@ load();
 setInterval(() => { if (state.data && liveSession()) renderSessionBar(); }, 30000);
 setInterval(poll, POLL_MS);
 document.addEventListener('visibilitychange', poll);
+
+// Every popup: an X in the top corner, and a click outside the box closes it
+function dialogX() {
+  return el('button', { type: 'button', class: 'dialog-x', 'aria-label': 'Close', title: 'Close', onclick: () => $('dialog').close() }, '×');
+}
+(function enhanceDialog() {
+  const dlg = $('dialog');
+  if (!dlg) return;
+  const open = dlg.showModal.bind(dlg);
+  dlg.showModal = () => { if (!dlg.querySelector(':scope > .dialog-x')) dlg.prepend(dialogX()); open(); };
+  // Clicks on the dark backdrop land on the dialog itself, outside its box
+  dlg.addEventListener('mousedown', (e) => { dlg._downOutside = e.target === dlg && outsideBox(e); });
+  dlg.addEventListener('click', (e) => { if (e.target === dlg && dlg._downOutside && outsideBox(e)) dlg.close(); dlg._downOutside = false; });
+  dlg.addEventListener('close', () => dlg.classList.remove('wide'));
+  function outsideBox(e) { const r = dlg.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; }
+}());
