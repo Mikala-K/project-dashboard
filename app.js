@@ -1227,7 +1227,14 @@ function sessionLog(s) {
   if (!s) return [];
   const since = `${s.date} ${s.start}`;
   return state.data.log.filter((l) => l.session_id === s.session_id
-    || (!l.session_id && !['Calendar', 'Removed'].includes(l.source) && l.completed_by === state.data.user.name && String(l.completed_at || '') >= since));
+    || (!l.session_id && !['Calendar', 'Removed'].includes(l.source) && l.completed_by === state.data.user.name
+      && String(l.completed_at || '') >= since && logDay(l) === s.date));
+}
+// Tasks checked off the same day but outside the session's hours and not in any session: offered unticked to link in
+function sameDayLoose(s, have) {
+  const ids = new Set(have.map((l) => l.log_id));
+  return state.data.log.filter((l) => !l.session_id && !ids.has(l.log_id) && l.completed_by === state.data.user.name
+    && ['Task', 'Partial', ''].includes(l.source || '') && logDay(l) === s.date);
 }
 function sessionMinutes(s) {
   const start = stampDate(`${s.date} ${s.start}`);
@@ -1418,9 +1425,12 @@ function buildTimesheet(items) {
 // opts.block: the plan block it belongs to; opts.project: default project for Misc
 function openEndSession(s, isReview = false, opts = {}) {
   const d = state.data;
-  const entries = opts.entries || sessionLog(s);
-  const optional = new Set(opts.optional || []);
-  const picking = !!opts.entries;
+  const base = opts.entries || sessionLog(s);
+  const loose = s.date ? sameDayLoose(s, base) : [];
+  const entries = [...base, ...loose];
+  const optional = new Set([...(opts.optional || []), ...loose.map((l) => l.log_id)]);
+  const fromBlock = !!opts.entries;
+  const picking = fromBlock || loose.length > 0;
   const isMisc = (l) => /^misc\b/i.test(String(l.task || ''));
   const tasks = entries.filter((l) => l.source !== 'Extra' && l.source !== 'Calendar');
   const extras = entries.filter((l) => (l.source === 'Extra' || l.source === 'Calendar') && !isMisc(l));
@@ -1585,7 +1595,7 @@ function openEndSession(s, isReview = false, opts = {}) {
   taskRows.addEventListener('click', () => setTimeout(update, 0));
   extraRows.addEventListener('click', () => setTimeout(update, 0));
 
-  showDialog(isReview ? `Review session ${shortDate(s.date)}` : picking ? `Log session ${shortDate(s.date)}` : 'End session', [
+  showDialog(isReview ? `Review session ${shortDate(s.date)}` : fromBlock ? `Log session ${shortDate(s.date)}` : 'End session', [
     el('div', { class: 'row' },
       field('Date', el('input', { name: 'date', type: 'date', value: s.date || todayIso() })),
       field('Start', startIn), field('End', endIn)),
@@ -1596,7 +1606,8 @@ function openEndSession(s, isReview = false, opts = {}) {
     summary,
     warn,
     el('h3', { class: 'end-title' }, 'Tasks checked off'),
-    picking ? el('p', { class: 'field-hint' }, 'Picked: done in this block. Unpicked: checked off this week without a session. Tick any that belong here') : null,
+    picking ? el('p', { class: 'field-hint' }, fromBlock ? 'Picked: done in this block. Unpicked: checked off this week without a session. Tick any that belong here'
+      : 'Ticked: checked off during this session. Unticked: checked off the same day outside any session. Tick any that belong here') : null,
     taskRows,
     el('div', { class: 'end-title-row' }, el('h3', { class: 'end-title' }, 'Extras'),
       el('button', { type: 'button', class: 'link', onclick: () => { extraRows.append(extraRow()); update(); } }, 'Add an extra')),
