@@ -591,8 +591,13 @@ function gpEditBlock(ws, index) {
 // Opens the session close-out for a block that already happened. Tasks done (or progress logged) in the block
 // come pre-picked; anything else checked off that week without a session is offered, unpicked
 function gpCloseOutBlock(ws, b) {
-  const inBlock = gpIds(b).map((id) => gpPiece(id) || gpDoneLog(id, b)).filter(Boolean);
-  const others = gpLooseTasks(ws, b.date).filter((l) => !inBlock.includes(l));
+  // Picked: the block's own tasks, plus anything checked off that day during the block's hours.
+  // Unpicked: the rest of that day's check-offs that aren't in a session yet (never other days)
+  const sameDay = gpLooseTasks(ws, b.date).filter((l) => logDay(l) === b.date);
+  const atMin = (l) => gpMin(stampOf(l.completed_at).slice(11) || '00:00');
+  const during = sameDay.filter((l) => atMin(l) >= gpMin(b.start) && atMin(l) <= gpMin(b.end === '24:00' ? '23:59' : b.end));
+  const inBlock = [...new Set([...gpIds(b).map((id) => gpPiece(id) || gpDoneLog(id, b)).filter(Boolean), ...during])];
+  const others = sameDay.filter((l) => !inBlock.includes(l));
   const openTask = gpIds(b).map(gpTicket).find(Boolean);
   const project = (inBlock[0] || openTask || {}).project;
   // Your focus text becomes the recap and the timesheet line (with the client in front)

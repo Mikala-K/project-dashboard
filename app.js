@@ -1228,7 +1228,9 @@ function sessionLog(s) {
   const since = `${s.date} ${s.start}`;
   return state.data.log.filter((l) => l.session_id === s.session_id
     || (!l.session_id && !['Calendar', 'Removed'].includes(l.source) && l.completed_by === state.data.user.name
-      && String(l.completed_at || '') >= since && logDay(l) === s.date));
+      && String(l.completed_at || '') >= since && logDay(l) === s.date
+      // A finished session only claims what was checked off before it ended; the rest of the day is offered unticked
+      && (!s.end || s.status === 'Open' || s.status === 'Paused' || String(l.completed_at || '') <= `${s.date} ${String(s.end).slice(0, 5)}`)));
 }
 // Tasks checked off the same day but outside the session's hours and not in any session: offered unticked to link in
 function sameDayLoose(s, have) {
@@ -1459,7 +1461,7 @@ function openEndSession(s, isReview = false, opts = {}) {
     el('div', { class: 'row' },
       el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Time'), timeStepper(`t_${l.log_id}`, l.actual_hours === '' ? 0 : l.actual_hours)),
       field('Time type', select(`tt_${l.log_id}`, typeOptsFor(l.project), l.time_type || ''))),
-  )) : [el('p', { class: 'meter-empty' }, picking ? 'No tasks were checked off in this block, and nothing else this week is waiting for a session.' : 'No tasks checked off during this session yet.')]);
+  )) : [el('p', { class: 'meter-empty' }, picking ? 'No tasks were checked off in this block, and nothing else that day is waiting for a session.' : 'No tasks checked off during this session yet.')]);
 
   const extraRow = (x = {}, misc = false) => {
     const projSel = select('', projOpts, x.project || 'P-007');
@@ -1606,7 +1608,7 @@ function openEndSession(s, isReview = false, opts = {}) {
     summary,
     warn,
     el('h3', { class: 'end-title' }, 'Tasks checked off'),
-    picking ? el('p', { class: 'field-hint' }, fromBlock ? 'Picked: done in this block. Unpicked: checked off this week without a session. Tick any that belong here'
+    picking ? el('p', { class: 'field-hint' }, fromBlock ? 'Ticked: done in this block or checked off during its hours. Unticked: checked off the same day outside any session. Tick any that belong here'
       : 'Ticked: checked off during this session. Unticked: checked off the same day outside any session. Tick any that belong here') : null,
     taskRows,
     el('div', { class: 'end-title-row' }, el('h3', { class: 'end-title' }, 'Extras'),
