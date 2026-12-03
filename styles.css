@@ -691,3 +691,8 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 .table-zoom { display: flex; gap: 4px; margin-left: auto; }
 .table-zoom .top-btn { color: var(--ink); border-color: var(--line); padding: 2px 10px; font-size: 13px; }
 .table-zoom .top-btn:disabled { opacity: .35; cursor: default; }
+
+.stale-box { border-top: 1px dashed var(--line); margin-top: 8px; padding-top: 4px; }
+.stale-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.stale-pick { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.stale-pick input { width: 16px; height: 16px; flex: none; margin-top: 3px; }

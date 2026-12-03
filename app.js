@@ -1232,6 +1232,26 @@ function sessionLog(s) {
       // A finished session only claims what was checked off before it ended; the rest of the day is offered unticked
       && (!s.end || s.status === 'Open' || s.status === 'Paused' || String(l.completed_at || '') <= `${s.date} ${String(s.end).slice(0, 5)}`)));
 }
+// Tasks planned on earlier days (in blocks that never became a session) that are still open:
+// offered in a session close-out in case they actually got finished. Unticked ones are left for Regenerate to move
+function staleOpenTasks(s) {
+  if (typeof gpIds !== 'function') return [];
+  const day = s.date || todayIso();
+  const seen = new Set();
+  const out = [];
+  for (const g of Object.values(state.gp || {})) {
+    for (const b of (g.blocks || [])) {
+      if (b.session_id || !(b.date < day)) continue;
+      for (const id of gpIds(b)) {
+        const t = gpTicket(id);
+        if (!t || t.status === 'Done' || seen.has(id) || gpDoneLog(id, b)) continue;
+        seen.add(id);
+        out.push({ t, date: b.date });
+      }
+    }
+  }
+  return out.sort((x, y) => x.date.localeCompare(y.date));
+}
 // Tasks checked off the same day but outside the session's hours and not in any session: offered unticked to link in
 function sameDayLoose(s, have) {
   const ids = new Set(have.map((l) => l.log_id));
@@ -1597,6 +1617,16 @@ function openEndSession(s, isReview = false, opts = {}) {
   taskRows.addEventListener('click', () => setTimeout(update, 0));
   extraRows.addEventListener('click', () => setTimeout(update, 0));
 
+  // Still open from earlier plan blocks: tick to check it off now and count it in this session
+  const stale = isReview ? [] : staleOpenTasks(s);
+  const staleBox = stale.length ? el('div', { class: 'stale-box' },
+    el('h3', { class: 'end-title' }, 'Still open from earlier plan blocks'),
+    el('p', { class: 'field-hint' }, 'Finished one of these? Tick it to check it off and add it to this session. Unticked ones stay open, and Regenerate moves them to a new block'),
+    stale.map(({ t, date }) => el('div', { class: 'end-row stale-row' },
+      el('label', { class: 'stale-pick' }, el('input', { type: 'checkbox', 'data-k': 'stale', value: t.ticket_id }),
+        el('span', {}, el('strong', {}, `${t.ticket_id} ${t.task}`), el('span', { class: 'field-hint' }, ` ${projectName(t.project)}, planned ${shortDate(date)}`))),
+      timeStepper(`st_${t.ticket_id}`, Number(t.est_hours) > 0 ? t.est_hours : 0.25)))) : null;
+
   showDialog(isReview ? `Review session ${shortDate(s.date)}` : fromBlock ? `Log session ${shortDate(s.date)}` : 'End session', [
     el('div', { class: 'row' },
       field('Date', el('input', { name: 'date', type: 'date', value: s.date || todayIso() })),
@@ -1611,6 +1641,7 @@ function openEndSession(s, isReview = false, opts = {}) {
     picking ? el('p', { class: 'field-hint' }, fromBlock ? 'Ticked: done in this block or checked off during its hours. Unticked: checked off the same day outside any session. Tick any that belong here'
       : 'Ticked: checked off during this session. Unticked: checked off the same day outside any session. Tick any that belong here') : null,
     taskRows,
+    staleBox,
     el('div', { class: 'end-title-row' }, el('h3', { class: 'end-title' }, 'Extras'),
       el('button', { type: 'button', class: 'link', onclick: () => { extraRows.append(extraRow()); update(); } }, 'Add an extra')),
     el('p', { class: 'field-hint' }, 'Calls, meetings, videos or anything that was not a task'),
@@ -1649,6 +1680,17 @@ function openEndSession(s, isReview = false, opts = {}) {
       throw new Error('');
     }
     const items = collect();
+    // Ticked leftovers from earlier blocks: check them off now, then they join this session like any other task
+    const staleOn = staleBox ? [...staleBox.querySelectorAll('[data-k="stale"]:checked')].map((c) => c.value) : [];
+    if (staleOn.length) {
+      for (const id of staleOn) {
+        const hrs = Number((form.querySelector(`[name="st_${id}"]`) || {}).value) || 0.25;
+        await post('ticket/update', { ticket_id: id, complete: { what_was_done: 'done', actual_hours: hrs, ...(s.session_id ? { session_id: s.session_id } : {}) } });
+      }
+      await load();
+      state.data.log.filter((l) => staleOn.includes(l.ticket_id) && (!l.session_id || l.session_id === s.session_id) && logDay(l) === todayIso())
+        .forEach((l) => items.push({ kind: 'task', log_id: l.log_id, hours: Number(l.actual_hours) || 0, what_was_done: l.what_was_done || 'done', time_type: l.time_type || '' }));
+    }
     const review = submitter && submitter.value === 'review';
     const misc = items.find((x) => x.kind === 'misc');
     const keepMisc = misc && misc.task && misc.hours > 0;
