@@ -187,8 +187,9 @@ function gpLooseOn(ws, day) {
   const g = (state.gp || {})[ws];
   const dayBlocks = g ? g.blocks.filter((b) => b.date === day) : [];
   const shownIds = new Set(dayBlocks.flatMap(gpIds));
+  // A row with no task and no source isn't a check-off (it's a stray meeting copy), so it never shows as one
   return state.data.log.filter((l) => l.completed_by === state.data.user.name && !l.session_id && !['Calendar', 'Removed'].includes(l.source)
-    && logDay(l) === day && !shownIds.has(l.ticket_id) && !shownIds.has(l.log_id));
+    && (l.ticket_id || l.source) && logDay(l) === day && !shownIds.has(l.ticket_id) && !shownIds.has(l.log_id));
 }
 // Clock span for a standalone entry: it ends at its check-off time and runs as long as its logged time
 function gpLooseSpan(l) {

@@ -1256,7 +1256,7 @@ function staleOpenTasks(s) {
 function sameDayLoose(s, have) {
   const ids = new Set(have.map((l) => l.log_id));
   return state.data.log.filter((l) => !l.session_id && !ids.has(l.log_id) && l.completed_by === state.data.user.name
-    && ['Task', 'Partial', ''].includes(l.source || '') && logDay(l) === s.date);
+    && ['Task', 'Partial', ''].includes(l.source || '') && (l.ticket_id || l.source) && logDay(l) === s.date);
 }
 function sessionMinutes(s) {
   const start = stampDate(`${s.date} ${s.start}`);
