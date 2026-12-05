@@ -1431,9 +1431,38 @@ function buildRecap(items) {
   }
   return [...byProject].map(([p, list]) => `${p ? projectName(p) : 'No project'}: ${list.join(', ')}`).join('\n');
 }
+// Task titles start with an action verb ("Build ..."); recaps and timesheet lines read in past tense ("Built ...")
+const PAST = { build: 'built', set: 'set', split: 'split', send: 'sent', run: 'ran', make: 'made', write: 'wrote', get: 'got', keep: 'kept',
+  find: 'found', hide: 'hid', put: 'put', read: 'read', take: 'took', give: 'gave', lead: 'led', meet: 'met', pay: 'paid', prep: 'prepped',
+  map: 'mapped', plan: 'planned', drop: 'dropped', ship: 'shipped', stop: 'stopped', swap: 'swapped', tag: 'tagged', flag: 'flagged',
+  log: 'logged', sync: 'synced', redo: 'redid', rerun: 're-ran', 're-run': 're-ran', fix: 'fixed', reply: 'replied', apply: 'applied',
+  copy: 'copied', verify: 'verified', identify: 'identified', clarify: 'clarified', notify: 'notified', try: 'tried', show: 'showed',
+  begin: 'began', do: 'did', go: 'went', see: 'saw', think: 'thought', teach: 'taught', learn: 'learned', walk: 'walked', record: 'recorded' };
+function pastVerb(v) {
+  const low = v.toLowerCase();
+  if (PAST[low]) return PAST[low];
+  if (/ed$/.test(low)) return low;
+  if (/e$/.test(low)) return `${low}d`;
+  if (/[^aeiou]y$/.test(low)) return `${low.slice(0, -1)}ied`;
+  return `${low}ed`;
+}
+// "Build a review-only queue for link-only emails (no export)" -> "Built a review-only queue for link-only emails"
+function pastTense(title, { short = false } = {}) {
+  let t = String(title || '').trim().replace(/[.]+$/, '');
+  if (short) t = t.replace(/\s*\(.*?\)\s*/g, ' ').split(/[:;]/)[0].trim();
+  const m = /^([A-Za-z-]+)(\b.*)$/.exec(t);
+  if (!m) return t;
+  // "Visually check", "Double check" style: adverb first, then the verb
+  const adv = /^(visually|quickly|manually|double)$/i.exec(m[1]);
+  if (adv) { const m2 = /^(\s+)([A-Za-z-]+)(\b.*)$/.exec(m[2]); if (m2) return `${m[1]}${m2[1]}${pastVerb(m2[2])}${m2[3]}`; }
+  const verb = pastVerb(m[1]);
+  return verb.charAt(0).toUpperCase() + verb.slice(1) + m[2];
+}
+const lowerFirst = (s) => (/^[A-Z][a-z]/.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s);
+const TIMESHEET_MAX = 170;
 function buildTimesheet(items) {
-  // One short line, like "ICONO-LABS - field list, export mapping, Claude connection, and a bit of Project Dashboard work"
-  const real = items.filter((it) => it.task && !/^misc\b/i.test(it.task));
+  // One short line, past tense, commas only: "ICONO-LABS - Built X, split Y, mapped Z, etc"
+  const real = items.filter((it) => (it.task && !/^misc\b/i.test(it.task)) || (it.kind === 'misc' && it.note));
   if (!real.length) return '';
   const byClient = new Map();
   for (const it of real) {
@@ -1444,11 +1473,45 @@ function buildTimesheet(items) {
   const total = (list) => list.reduce((t, x) => t + (x.hours || 0), 0);
   const ranked = [...byClient].sort((a, b) => total(b[1]) - total(a[1]) || b[1].length - a[1].length);
   const [main, mainItems] = ranked[0];
-  const names = [...mainItems].sort((a, b) => (b.hours || 0) - (a.hours || 0)).slice(0, 4)
-    .map((x) => x.task.replace(/[.]+$/, '').replace(/\s*\(.*?\)\s*/g, ' ').trim());
   const others = [...new Set(ranked.slice(1).flatMap(([, list]) => list.map((x) => (projectOf(x.project) || {}).project || 'other')))];
   const tail = others.length ? `, and a bit of ${others.slice(0, 2).join(' and ')} work` : '';
-  return `${main} - ${names.join(', ')}${tail}`.replace(/\./g, '');
+  const names = [...mainItems].sort((a, b) => (b.hours || 0) - (a.hours || 0))
+    .map((x) => (x.kind === 'misc' ? x.note : pastTense(x.task, { short: true })).replace(/[.]+/g, '').trim()).filter(Boolean);
+  // Add items while the line stays short; anything that doesn't fit becomes "etc" (never cut mid-word)
+  let line = `${main} - ${names[0]}`;
+  let used = 1;
+  for (const n of names.slice(1)) {
+    const next = `${line}, ${lowerFirst(n)}`;
+    if ((next + tail).length > TIMESHEET_MAX) break;
+    line = next; used += 1;
+  }
+  if (used < names.length) line += ', etc';
+  return `${line}${tail}`;
+}
+// Detailed recap: what got done per project (with outcomes), extras, and that day's session notes from the project notes doc
+const TRIVIAL = /^(done!?|\.|yay|progress, not finished yet)$/i;
+function buildDetailedRecap(items, notes = []) {
+  const byProject = new Map();
+  for (const it of items) {
+    const isMiscNote = it.kind === 'misc' && it.note;
+    if (!it.task && !isMiscNote) continue;
+    if (it.kind === 'misc' && !it.note) continue;
+    const k = it.project || '';
+    if (!byProject.has(k)) byProject.set(k, []);
+    let line;
+    if (it.kind === 'task') {
+      const out = String(it.what_was_done || '').trim();
+      line = pastTense(it.task, { short: true }) + (out && !TRIVIAL.test(out) ? `: ${lowerFirst(out.replace(/[.]+$/, ''))}` : '');
+    } else if (it.kind === 'misc') {
+      line = it.note.charAt(0).toUpperCase() + it.note.slice(1);
+    } else {
+      line = it.task + (it.note ? `: ${it.note}` : '');
+    }
+    byProject.get(k).push(`• ${line.replace(/[.]+$/, '')}`);
+  }
+  const parts = [...byProject].map(([p, lines]) => `${p ? projectName(p) : 'No project'}\n${lines.join('\n')}`);
+  for (const n of notes) parts.push(`Session notes (${n.project_name || projectName(n.project)})\n${n.lines.map((l) => `• ${l}`).join('\n')}`);
+  return parts.join('\n\n');
 }
 
 // opts.entries / opts.optional: a session made from a plan block (task list given, some unpicked);
@@ -1581,8 +1644,21 @@ function openEndSession(s, isReview = false, opts = {}) {
       : 'Fills in on its own: session minus break, tasks and extras';
   }
   const rebuild = () => {
-    const items = collect().filter((x) => x.kind !== 'misc');
-    sheetBox.value = buildTimesheet(items);
+    sheetBox.value = buildTimesheet(collect());
+  };
+  // Recap: built from the tasks and extras, plus that day's lines under "Session notes" in each project's notes doc
+  const generateRecap = async (ev) => {
+    const btn = ev.target;
+    const items = collect();
+    const form = btn.closest('form');
+    const day = (form && form.elements.date.value) || s.date || todayIso();
+    const projects = [...new Set(items.map((x) => x.project).filter(Boolean))];
+    btn.disabled = true; btn.textContent = 'Generating…';
+    let notes = [];
+    try { notes = (await post('session-notes', { date: day, projects })).notes || []; } catch (e) { status(`Couldn't read the project notes (${e.message}), so the recap uses tasks only`); }
+    recapBox.value = buildDetailedRecap(items, notes);
+    recapBox.rows = Math.min(16, Math.max(4, recapBox.value.split('\n').length + 1));
+    btn.disabled = false; btn.textContent = 'Generate';
   };
   // Link to the game plan: the planned block this session belongs to (overlapping, or picked), with align buttons.
   // Saving with different times than the block asks once, then the block takes the session's times
@@ -1655,11 +1731,12 @@ function openEndSession(s, isReview = false, opts = {}) {
     el('p', { class: 'field-hint' }, 'Calls, meetings, videos or anything that was not a task'),
     extraRows,
     miscRow,
-    el('h3', { class: 'end-title' }, 'Session recap'),
-    field('In your own words', recapBox, 'Anything that isn\'t a task. The Log adds a list of everything covered in this session under it'),
+    el('div', { class: 'end-title-row' }, el('h3', { class: 'end-title' }, 'Session recap'),
+      el('button', { type: 'button', class: 'link', onclick: generateRecap }, 'Generate')),
+    field('', recapBox, 'Generate builds it from the tasks and extras above, plus that day\'s Session notes in the project notes doc. Click again to refresh it. Edit freely'),
     el('div', { class: 'end-title-row' }, el('span', { class: 'field-label' }, 'Timesheet line for Gusto'),
-      el('button', { type: 'button', class: 'link', onclick: rebuild }, 'Rebuild from tasks and extras')),
-    field('', sheetBox, 'One short line. Copied when you save'),
+      el('button', { type: 'button', class: 'link', onclick: rebuild }, 'Generate')),
+    field('', sheetBox, 'One short past-tense line. Copied when you save'),
   ], async (v, form, submitter) => {
     // Different times than the planned block: say so once, then the block takes the session's times
     const blk = isReview ? null : linkedBlock();
