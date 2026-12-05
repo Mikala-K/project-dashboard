@@ -696,3 +696,7 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 .stale-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .stale-pick { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
 .stale-pick input { width: 16px; height: 16px; flex: none; margin-top: 3px; }
+
+.meeting-findings { margin: 6px 0 4px; }
+.meeting-findings > summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--ink); }
+.meeting-findings .findings-text { white-space: pre-wrap; font-size: 13px; line-height: 1.5; color: var(--ink-soft); margin-top: 6px; padding-left: 4px; }

@@ -738,8 +738,12 @@ function logItem(l, showProject) {
     l.what_was_done ? el('p', { class: 'log-summary' }, l.what_was_done) : null,
     l.handoff ? el('p', { class: 'task-handoff' }, `Handed off. ${l.handoff}`) : null,
     l.est_hours !== undefined && l.est_hours !== '' && l.actual_hours !== '' ? el('p', { class: 'log-est' }, `Estimated ${fmtMins(Number(l.est_hours) * 60)}, took ${fmtMins(Number(l.actual_hours) * 60)}`) : null,
+    // Meetings: the findings and outcome sit in their own expandable section
+    l.source === 'Calendar' && l.what_changed ? el('details', { class: 'meeting-findings' },
+      el('summary', {}, 'Meeting findings and outcome'),
+      el('div', { class: 'findings-text' }, l.what_changed)) : null,
     el('dl', { class: 'log-notes' },
-      l.what_changed ? [el('dt', {}, 'Changed or found'), el('dd', {}, l.what_changed)] : null,
+      l.what_changed && l.source !== 'Calendar' ? [el('dt', {}, 'Changed or found'), el('dd', {}, l.what_changed)] : null,
       l.next_steps ? [el('dt', {}, 'Next'), el('dd', {}, l.next_steps)] : null),
     l.completed_by === state.data.user.name ? el('div', { class: 'card-actions log-actions' },
       el('button', { type: 'button', class: 'link', onclick: () => openLogEdit(l) }, 'Edit entry'),
@@ -1083,7 +1087,7 @@ function openComplete(t) {
     handoff ? el('p', { class: 'task-handoff' }, handoff) : null,
     repeats ? el('p', { class: 'form-warn' }, `This repeats ${t.repeat.toLowerCase()}. Checking it off saves this check-in to the Log and moves it to ${shortDate(nextDue(t))}.`) : null,
     kids.length ? el('p', { class: 'form-warn' }, `This also checks off its ${plural(kids.length, 'open subtask')} (${kids.map((k) => k.ticket_id).join(', ')}) with the note "Done with ${t.ticket_id}" and 0 min.`) : null,
-    field('Summary or findings', doneBox(), 'Leave blank to save it as "done"'),
+    field('Outcome or findings', doneBox(), 'Leave blank to save it as "done"'),
     el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Estimated time spent on task'), timeStepper('actual_hours', !repeats && Number(t.actual_hours) > 0 ? t.actual_hours : (Number(t.est_hours) > 0 ? t.est_hours : 0.5))),
     giver && giver !== me ? field(`Note to ${giver} (optional)`, el('textarea', { name: 'note_to_creator', rows: 2, placeholder: 'Anything they should know' }),
       `${giver} gets a notification when you write something here${t.notify_me === giver ? ' (they asked to be alerted either way)' : ''}`) : null,
@@ -1120,7 +1124,11 @@ function openLogEdit(l) {
       : el('p', { class: 'form-sub' }, [l.ticket_id, l.task].filter(Boolean).join(' ')),
     loose ? field('Project', select('project', sortProjects([...state.data.projects]).map((x) => [x.project_id, x.display_name]), l.project)) : null,
     removable ? armButton('Remove this entry', l.ticket_id && l.source !== 'Partial' ? 'Remove? The task stays closed. Click again' : 'Remove? Click again', () => deleteLogEntry(l)) : null,
-    field('Summary or findings', el('textarea', { name: 'what_was_done', rows: 4 }, l.what_was_done || '')),
+    // Meetings get a short description (who and what it's about) plus a separate findings box for bullets or a summary
+    l.source === 'Calendar'
+      ? [field('Description', el('input', { name: 'what_was_done', value: l.what_was_done || '' }), 'Who it was with and what it was about'),
+        field('Meeting findings and outcome', el('textarea', { name: 'what_changed', rows: 8, placeholder: 'Paste bullets or a summary' }, l.what_changed || ''))]
+      : field('Outcome or findings', el('textarea', { name: 'what_was_done', rows: 4 }, l.what_was_done || '')),
     el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Time spent'), timeStepper('actual_hours', l.actual_hours === '' ? 0 : l.actual_hours)),
     field('Time type', select('time_type', [['', `Project default (${p.time_type || 'Billable'})`], ...TIME_TYPES.map((x) => [x, x])], l.time_type || '')),
   ], async (v) => {
