@@ -1478,7 +1478,7 @@ function buildTimesheet(items) {
   const names = [...mainItems].sort((a, b) => (b.hours || 0) - (a.hours || 0))
     .map((x) => (x.kind === 'misc' ? x.note : pastTense(x.task, { short: true })).replace(/[.]+/g, '').trim()).filter(Boolean);
   // Add items while the line stays short; anything that doesn't fit becomes "etc" (never cut mid-word)
-  let line = `${main} - ${names[0]}`;
+  let line = `${main} - ${names[0].charAt(0).toUpperCase()}${names[0].slice(1)}`;
   let used = 1;
   for (const n of names.slice(1)) {
     const next = `${line}, ${lowerFirst(n)}`;
