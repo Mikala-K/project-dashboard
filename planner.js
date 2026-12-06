@@ -290,8 +290,19 @@ function gpLockSessions(ws) {
     }
     changed++;
   }
+  // A planned block from a past time that overlaps a session block that day is a leftover copy: remove it,
+  // and send any still-open tasks it held to the next open blocks
+  const nowKey = `${today} ${gpHM(new Date().getHours() * 60 + new Date().getMinutes())}`;
+  const leftovers = g.blocks.filter((b) => !b.session_id && gpKey(b) < nowKey
+    && g.blocks.some((x) => x !== b && x.session_id && x.date === b.date && gpMin(x.start) < gpMin(b.end) && gpMin(x.end) > gpMin(b.start)));
+  if (leftovers.length) {
+    const open = leftovers.flatMap((b) => gpIds(b).filter((id) => gpTicket(id)));
+    g.blocks = g.blocks.filter((b) => !leftovers.includes(b));
+    if (open.length) gpReflow(ws, open, nowKey);
+    changed += leftovers.length;
+  }
   if (changed) {
-    g.msg = `${plural(changed, 'finished session')} locked into the plan. Push to update your calendar.`;
+    g.msg = 'Finished sessions locked into the plan. Push to update your calendar.';
     gpChanged(ws);
   }
 }
