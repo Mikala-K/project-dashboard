@@ -263,6 +263,18 @@ function gpLockSessions(ws) {
   const done = mySessions().filter((s) => s.date >= ws && s.date < addDays(ws, 7) && s.date <= today && s.start && s.end
     && (s.status === 'Done' || s.status === 'Needs review'));
   let changed = 0;
+  // A block linked to a session from another day is a bad link: free it up first
+  const byId = Object.fromEntries(mySessions().map((s) => [s.session_id, s]));
+  for (const b of g.blocks) {
+    if (!b.session_id) continue;
+    const s = byId[b.session_id];
+    if (!s || s.date === b.date) continue;
+    b.session_id = ''; b.status = 'planned';
+    changed++;
+  }
+  // Two blocks claiming the same session: keep the first, drop the copy
+  const seen = new Set();
+  g.blocks = g.blocks.filter((b) => { if (!b.session_id) return true; if (seen.has(b.session_id)) { changed++; return false; } seen.add(b.session_id); return true; });
   for (const s of done) {
     if (g.blocks.some((b) => b.session_id === s.session_id)) continue;
     const ss = gpMin(String(s.start).slice(0, 5)); const se = gpMin(String(s.end).slice(0, 5));
