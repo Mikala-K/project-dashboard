@@ -50,10 +50,32 @@ function gpInHours(b) {
 function gpEst(t, seen = new Set()) {
   if (!t || seen.has(t.ticket_id)) return GP_DEFAULT_EST;
   seen.add(t.ticket_id);
+  const cont = gpContinued(t);
+  if (cont) return cont.remaining;
   const own = Number(t.est_hours);
   if (own > 0) return own;
   const subs = subtasksOf(t).filter((k) => k.status !== 'Done');
   return subs.length ? round2(subs.reduce((s, k) => s + gpEst(k, seen), 0)) : GP_DEFAULT_EST;
+}
+// A continued task: still open, with progress (Partial) rows in the Log, from Split here, the session close-out,
+// or another chat writing to the sheet. Remaining time = the task's estimate. Split sets it to "time still needed"
+// (and marks the row "Still needed"); a Partial row written elsewhere that left the estimate as it was
+// counts its time off the estimate instead
+const GP_MARK = /^Still needed/i;
+function gpContinued(t) {
+  if (!t || t.status === 'Done') return null;
+  const rows = state.data.log.filter((l) => l.source === 'Partial' && l.ticket_id === t.ticket_id)
+    .sort((a, b) => String(a.completed_at).localeCompare(String(b.completed_at)));
+  if (!rows.length) return null;
+  const last = rows[rows.length - 1];
+  const est = Number(t.est_hours) || 0;
+  const logged = round2(rows.reduce((s, l) => s + (Number(l.actual_hours) || 0), 0));
+  let remaining = est;
+  if (!GP_MARK.test(String(last.next_steps || '')) && est > 0 && Number(last.est_hours) === est) {
+    remaining = Math.max(0.25, round2(est - (Number(last.actual_hours) || 0)));
+  }
+  if (!(remaining > 0)) remaining = GP_DEFAULT_EST;
+  return { rows, last, logged, remaining };
 }
 // Progress logged with Split stays in its block as the Log entry's id (L-xxx), next to the rest of the task elsewhere
 const gpPiece = (id) => /^L-/.test(id) && state.data.log.find((l) => l.log_id === id);
@@ -122,6 +144,34 @@ function gpChanged(ws) {
 function gpClearDraft(ws) { try { localStorage.removeItem(draftKey(ws)); } catch (e) { /* ignore */ } }
 const gpFromServer = (b) => ({ ...b, focusCustom: !b.session_id && !!b.focus && b.focus !== gpAutoFocus(b) && b.focus !== 'WIPP work' });
 
+// A plan copy kept in this browser must never overwrite blocks the sheet already has locked to a session.
+// The sheet's locked blocks replace any local block with the same block id or session, and any unlocked local
+// block on that day whose times overlap one; still-open tasks from a replaced block move to the next blocks
+function gpMergeLocked(ws, serverBlocks) {
+  const g = gpState(ws);
+  const locked = serverBlocks.filter((b) => b.session_id && b.status !== 'removed').map(gpFromServer);
+  let changed = 0;
+  const moving = [];
+  for (const L of locked) {
+    const same = g.blocks.find((b) => b.session_id === L.session_id && (!b.block_id || !L.block_id || b.block_id === L.block_id)
+      && b.date === L.date && b.start === L.start && b.end === L.end);
+    if (same) { if (!same.block_id && L.block_id) same.block_id = L.block_id; continue; }
+    const hit = g.blocks.filter((b) => (L.block_id && b.block_id === L.block_id) || b.session_id === L.session_id
+      || (!b.session_id && b.date === L.date && gpMin(b.start) < gpMin(L.end) && gpMin(b.end) > gpMin(L.start)));
+    hit.forEach((b) => gpIds(b).forEach((id) => { const t = gpTicket(id); if (t && t.status !== 'Done' && !gpDoneLog(id, b)) moving.push([id, gpKey(L)]); }));
+    g.blocks = g.blocks.filter((b) => !hit.includes(b));
+    g.blocks.push(L);
+    changed++;
+  }
+  if (changed) {
+    const placed = new Set(g.blocks.flatMap(gpIds));
+    moving.filter(([id]) => !placed.has(id)).forEach(([id, key]) => gpReflow(ws, [id], key));
+    gpSort(g);
+    g.msg = `Kept ${plural(changed, 'session block')} from the sheet over this browser's unsaved copy.`;
+  }
+  return changed;
+}
+
 async function gpLoad(ws, keepBlocks = false) {
   const g = gpState(ws);
   if (g.fetching) return;
@@ -139,6 +189,8 @@ async function gpLoad(ws, keepBlocks = false) {
       try { draft = JSON.parse(localStorage.getItem(draftKey(ws)) || 'null'); } catch (e) { draft = null; }
       if (Array.isArray(draft)) { g.blocks = draft; g.dirty = true; g.msg = 'Restored your unsaved changes from this browser.'; }
     }
+    // Blocks already locked to sessions in the sheet always win over this browser's copy
+    if (gpMergeLocked(ws, out.blocks || [])) gpChanged(ws);
     g.loaded = true;
     gpLockSessions(ws);
   } catch (ex) { g.msg = ex.message; }
@@ -174,13 +226,31 @@ function gpPlannedOpen(ws) {
     .reduce((t, x) => t + (gpMin(x.end) - gpMin(x.start)) / 60, 0);
   return round2(blocks + meets);
 }
-// Everything scheduled on a day: blocks (including finished sessions) and meetings
+// Meeting hours on a day: the WIPP calendar's meetings or the meetings logged in the Log (Calendar rows),
+// whichever is more, so a meeting counts once whether or not the calendar bridge has logged it yet
+const gpLogMeetings = (day) => state.data.log.filter((l) => l.source === 'Calendar' && l.completed_by === state.data.user.name && logDay(l) === day);
+function gpDayMeetHours(ws, day) {
+  const g = (state.gp || {})[ws];
+  const cal = g ? g.busy.filter((x) => x.date === day && gpIsMeeting(x)).reduce((s, x) => s + (gpMin(x.end) - gpMin(x.start)) / 60, 0) : 0;
+  const logged = gpLogMeetings(day).reduce((s, l) => s + (Number(l.actual_hours) || 0), 0);
+  return round2(Math.max(cal, logged));
+}
+// Everything scheduled on a day: blocks (including finished sessions), standalone Log entries and meetings
 function gpDayScheduled(ws, day) {
   const g = (state.gp || {})[ws];
   if (!g || !g.loaded) return null;
   return round2(g.blocks.filter((b) => b.date === day).reduce((s, b) => s + gpLen(b), 0)
-    + g.busy.filter((x) => x.date === day && gpIsMeeting(x)).reduce((s, x) => s + (gpMin(x.end) - gpMin(x.start)) / 60, 0)
+    + gpDayMeetHours(ws, day)
     + gpLooseOn(ws, day).reduce((s, l) => s + (Number(l.actual_hours) || 0), 0));
+}
+// The whole week against the target: every block and session, standalone entries outside a session, and meetings
+function gpWeekTotals(ws) {
+  const days = [...Array(7)].map((_, i) => addDays(ws, i));
+  const g = gpState(ws);
+  const blocks = round2(g.blocks.reduce((s, b) => s + gpLen(b), 0));
+  const loose = round2(days.reduce((s, d) => s + gpLooseOn(ws, d).reduce((t, l) => t + (Number(l.actual_hours) || 0), 0), 0));
+  const meetings = round2(days.reduce((s, d) => s + gpDayMeetHours(ws, d), 0));
+  return { blocks, loose, meetings, total: round2(blocks + loose + meetings) };
 }
 // Standalone Log entries (checked off outside any session, not meetings) that no plan block on that day already shows
 function gpLooseOn(ws, day) {
@@ -202,7 +272,7 @@ function gpLooseSpan(l) {
 function gpDayMeetings(ws, day) {
   const g = (state.gp || {})[ws];
   if (!g || !g.loaded) return null;
-  return g.busy.filter((x) => x.date === day && gpIsMeeting(x)).length;
+  return Math.max(g.busy.filter((x) => x.date === day && gpIsMeeting(x)).length, gpLogMeetings(day).length);
 }
 // How many tasks a day holds: tasks in its planned blocks (open, done or progress) plus tasks in its finished sessions
 function gpDayTasks(ws, day) {
@@ -301,10 +371,51 @@ function gpLockSessions(ws) {
     if (open.length) gpReflow(ws, open, nowKey);
     changed += leftovers.length;
   }
+  changed += gpSyncPartials(ws);
   if (changed) {
     g.msg = 'Finished sessions locked into the plan. Push to update your calendar.';
     gpChanged(ws);
   }
+}
+
+// Progress rows (Partial) work the same wherever they came from (Split here, a session close-out, or another chat
+// writing straight to the sheet): the logged piece stays where it happened, and the rest of the task moves on.
+// - A standalone piece inside a planned block that holds the task takes the task's place there
+// - Any copy of the still-open task sitting in a plan block that ends before the piece moves to the next block
+//   after it (or to Tasks to place, marked Continued)
+function gpSyncPartials(ws) {
+  const g = gpState(ws);
+  const me = state.data.user.name;
+  const we = addDays(ws, 7);
+  let changed = 0;
+  const pieces = state.data.log.filter((l) => l.source === 'Partial' && l.completed_by === me && l.ticket_id
+    && logDay(l) >= ws && logDay(l) < we).sort((a, b) => String(a.completed_at).localeCompare(String(b.completed_at)));
+  for (const p of pieces) {
+    const day = logDay(p);
+    const at = stampOf(p.completed_at).slice(11, 16) || '23:59';
+    const atKey = `${day} ${at}`;
+    const t = gpTicket(p.ticket_id);
+    const shown = g.blocks.some((b) => gpIds(b).includes(p.log_id));
+    const inSession = p.session_id && g.blocks.some((b) => b.session_id === p.session_id);
+    if (!shown && !inSession) {
+      const home = g.blocks.find((b) => !b.session_id && b.date === day && gpIds(b).includes(p.ticket_id)
+        && gpMin(b.start) <= gpMin(at) && gpMin(at) <= gpMin(b.end));
+      if (home) {
+        home.task_ids = gpIds(home).map((x) => (x === p.ticket_id ? p.log_id : x)).join(', ');
+        changed++;
+        if (t && t.status !== 'Done') gpReflow(ws, [p.ticket_id], gpKey(home));
+        continue;
+      }
+    }
+    // The open task still planned in a block that's over before this piece: move it past the piece
+    if (!t || t.status === 'Done') continue;
+    const stale = g.blocks.filter((b) => !b.session_id && gpIds(b).includes(p.ticket_id) && `${b.date} ${b.end}` <= atKey);
+    if (!stale.length) continue;
+    gpTake(g, p.ticket_id);
+    gpReflow(ws, [p.ticket_id], atKey);
+    changed++;
+  }
+  return changed;
 }
 
 // ---------- generating a plan ----------
@@ -497,6 +608,7 @@ function gpChip(ws, t, from) {
   const chip = el('div', { class: `gp-chip${g.sel === t.ticket_id ? ' selected' : ''}`, draggable: 'true', 'data-pri': effPriority(t),
     title: 'Drag to a block or an open slot, or tap to pick it up' },
     el('button', { type: 'button', class: 'gp-chip-main', onclick: () => { g.sel = g.sel === t.ticket_id ? null : t.ticket_id; gpRerender(ws); } },
+      gpContinued(t) ? el('span', { class: 'gp-cont', title: `${fmtMins(gpContinued(t).logged * 60)} logged so far, ${fmtMins(gpContinued(t).remaining * 60)} still needed` }, 'Continued ') : null,
       el('strong', {}, t.ticket_id), ` ${t.task}`,
       t.parent_ticket && gpTicket(t.parent_ticket) ? el('span', { class: 'gp-parent' }, ` (${t.parent_ticket})`) : null),
     el('button', { type: 'button', class: 'gp-est', title: 'Change the estimate', onclick: () => gpEditEst(ws, t) }, fmtMins(est * 60)),
@@ -511,6 +623,17 @@ function gpChip(ws, t, from) {
   chip.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', t.ticket_id); e.dataTransfer.effectAllowed = 'move'; e.stopPropagation(); });
   return chip;
 }
+// The session a Split on this block belongs to: the live session if it's that day, else a finished session
+// that overlaps the block. No session means the progress is a standalone entry on that day
+function gpSessionFor(b) {
+  const day = (b && b.date) || todayIso();
+  const live = typeof liveSession === 'function' ? liveSession() : null;
+  if (live && live.date === day) return live.session_id;
+  if (!b) return '';
+  const hit = mySessions().find((s) => s.date === day && s.start && s.end && s.status !== 'Open' && s.status !== 'Paused'
+    && gpMin(String(s.start).slice(0, 5)) < gpMin(b.end) && gpMin(String(s.end).slice(0, 5)) > gpMin(b.start));
+  return hit ? hit.session_id : '';
+}
 // Split: log the time spent so far on a task that isn't finished, set a new estimate for what's left,
 // and bump the rest into the next block
 function gpSplit(ws, t, fromIndex) {
@@ -518,7 +641,7 @@ function gpSplit(ws, t, fromIndex) {
   const b = g.blocks[fromIndex];
   showDialog(`Split ${t.ticket_id}`, [
     el('p', { class: 'form-sub' }, t.task),
-    el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Time spent so far (saved to this session)'), timeStepper('hours', gpEst(t))),
+    el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Time spent so far (saved to that day\'s session, or on its own)'), timeStepper('hours', gpEst(t))),
     field('What you got done', el('textarea', { name: 'note', rows: 2, placeholder: 'Progress, not finished yet' })),
     el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Time still needed'), timeStepper('est_hours', GP_DEFAULT_EST)),
     el('p', { class: 'field-hint' }, 'The time spent stays in this block as progress (and in the Log). The task stays open with the new estimate, and the rest shows up in the next block'),
@@ -526,7 +649,8 @@ function gpSplit(ws, t, fromIndex) {
     if (!(Number(v.hours) > 0)) throw new Error('Time spent has to be more than 0');
     // Today's work is stamped now; a block on another day is stamped at its end
     const at = b && b.date !== todayIso() ? `${b.date} ${b.end === '24:00' ? '23:59' : b.end}` : '';
-    const out = await post('session', { action: 'log_work', ticket_id: t.ticket_id, hours: v.hours, est_hours: v.est_hours, note: v.note || '', at });
+    const sid = gpSessionFor(b);
+    const out = await post('session', { action: 'log_work', ticket_id: t.ticket_id, hours: v.hours, est_hours: v.est_hours, note: v.note || '', at, session_id: sid });
     const logId = (((out.result || out).log) || {}).log_id;
     t.est_hours = v.est_hours;
     g.sel = null;
@@ -663,6 +787,9 @@ async function gpSave(ws, push) {
   const g = gpState(ws);
   g.msg = push ? 'Pushing to your calendar…' : 'Saving…'; gpRerender(ws);
   try {
+    // Re-read the sheet first: any block it has locked to a session wins over this browser's copy
+    const fresh = await gpCall('week', { week_start: ws });
+    gpMergeLocked(ws, fresh.blocks || []);
     const out = await gpCall(push ? 'push' : 'save', { week_start: ws, blocks: gpPayload(g) });
     g.blocks = (out.blocks || []).filter((b) => b.status !== 'removed').map(gpFromServer);
     g.dirty = false;
@@ -680,8 +807,9 @@ function gamePlanPanel(ws) {
   if (!g.loaded && !g.loading && !g.msg) { g.loading = true; setTimeout(() => gpLoad(ws), 0); }
   const today = todayIso();
   const days = [...Array(7)].map((_, i) => addDays(ws, i));
-  const meetHours = gpMeetHours(g);
-  const planned = round2(g.blocks.reduce((s, b) => s + gpLen(b), 0) + meetHours);
+  const wk = gpWeekTotals(ws);
+  const meetHours = wk.meetings;
+  const planned = wk.total;
   const set = weekSettings(ws);
   const target = set.setUp && !set.noCap ? set.capacity : null;
   const placed = new Set(g.blocks.flatMap(gpIds));
@@ -762,7 +890,9 @@ function gamePlanPanel(ws) {
   };
 
   // Tasks not in any block: the next 5 by priority, or all of them
-  const loose = gpCandidates().filter((t) => !placed.has(t.ticket_id)).sort(gpRank);
+  // Continued tasks (progress logged, not finished) sit at the top
+  const loose = gpCandidates().filter((t) => !placed.has(t.ticket_id))
+    .sort((a, b) => (gpContinued(a) ? 0 : 1) - (gpContinued(b) ? 0 : 1) || gpRank(a, b));
   const shown = g.trayAll ? loose : loose.slice(0, GP_TRAY_TOP);
   const tray = el('div', { class: 'gp-tray' },
     el('div', { class: 'projects-head' }, el('strong', {}, g.trayAll ? `Tasks to place (${loose.length})` : `Next up to place (${shown.length} of ${loose.length})`),
@@ -774,7 +904,7 @@ function gamePlanPanel(ws) {
   const pastWeek = addDays(ws, 6) < today;
   const box = el('details', { class: 'panel gp-panel', id: 'game-plan', open: open || null },
     el('summary', { class: 'projects-head' }, el('h3', {}, 'Game plan'),
-      el('span', { class: 'gp-total' }, `${planned} h planned${meetHours ? ` (${meetHours} h meetings)` : ''}${target !== null ? ` of ${target} h` : ''}${g.dirty ? ', not saved yet' : ''}`)),
+      el('span', { class: 'gp-total' }, `${planned} h planned${meetHours || wk.loose ? ` (${[meetHours ? `${meetHours} h meetings` : '', wk.loose ? `${wk.loose} h outside sessions` : ''].filter(Boolean).join(', ')})` : ''}${target !== null ? ` of ${target} h` : ''}${g.dirty ? ', not saved yet' : ''}`)),
     el('div', { class: 'card-actions gp-actions' },
       !pastWeek ? el('button', { type: 'button', class: 'top-btn solid', disabled: g.loading || null, onclick: () => {
         if (g.blocks.some((b) => b.date >= today && !b.session_id) && !window.confirm('Replace every block that hasn\'t started yet with a fresh plan? Past blocks, the one you\'re in and finished sessions stay as they are.')) return;

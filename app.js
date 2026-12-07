@@ -1622,7 +1622,8 @@ function openEndSession(s, isReview = false, opts = {}) {
     const dur = durationMins();
     const brk = Number(brkIn.value) || 0;
     const items = collect();
-    const taskM = Math.round(items.filter((x) => x.kind === 'task').reduce((t, x) => t + x.hours * 60, 0));
+    const taskM = Math.round(items.filter((x) => x.kind === 'task').reduce((t, x) => t + x.hours * 60, 0)
+      + (typeof planPicks === 'function' ? planPicks() : []).reduce((t, x) => t + x.hours * 60, 0));
     const extraM = Math.round(items.filter((x) => x.kind === 'extra').reduce((t, x) => t + x.hours * 60, 0));
     if (!miscTouched) miscStepper.setMinutes(Math.max(0, Math.round((dur - brk - taskM - extraM) / 5) * 5));
     const miscM = rowMins(miscRow, '.stepper input[type="hidden"]');
@@ -1701,15 +1702,43 @@ function openEndSession(s, isReview = false, opts = {}) {
   taskRows.addEventListener('click', () => setTimeout(update, 0));
   extraRows.addEventListener('click', () => setTimeout(update, 0));
 
-  // Still open from earlier plan blocks: tick to check it off now and count it in this session
-  const stale = isReview ? [] : staleOpenTasks(s);
+  // Open tasks from the plan: the ones planned in this session's block, then leftovers from earlier blocks.
+  // Each can be left open, checked off now, or logged as progress (worked on, not finished: Split)
+  const firstBlock = opts.block || (() => {
+    const list = typeof gpOpenBlocksOn === 'function' ? gpOpenBlocksOn(s.date || todayIso()) : null;
+    if (!list || !s.start) return null;
+    const a = hmToMin(String(s.start).slice(0, 5)); const b = s.end ? hmToMin(String(s.end).slice(0, 5)) : hmToMin(nowHM());
+    return list.find((x) => hmToMin(x.start) < Math.max(b, a + 1) && (x.end === '24:00' ? 1440 : hmToMin(x.end)) > a) || null;
+  })();
+  const haveTask = new Set(tasks.map((l) => l.ticket_id));
+  const hereOpen = isReview || !firstBlock ? [] : gpIds(firstBlock).map(gpTicket)
+    .filter((t) => t && t.status !== 'Done' && !gpDoneLog(t.ticket_id, firstBlock) && !haveTask.has(t.ticket_id)).map((t) => ({ t, date: firstBlock.date, here: true }));
+  const stale = [...hereOpen, ...(isReview ? [] : staleOpenTasks(s).filter((x) => !hereOpen.some((h) => h.t.ticket_id === x.t.ticket_id)))];
+  const planRow = ({ t, date, here }) => {
+    const id = t.ticket_id;
+    const need = el('div', { class: 'field', hidden: true }, el('span', { class: 'field-label' }, 'Time still needed'), timeStepper(`sn_${id}`, typeof gpEst === 'function' ? gpEst(t) : 0.5));
+    const part = el('div', { class: 'plan-note', hidden: true }, field('What you got done', el('input', { 'data-k': 'pnote', placeholder: 'Progress, not finished yet' })));
+    const spent = timeStepper(`st_${id}`, typeof gpEst === 'function' ? gpEst(t) : (Number(t.est_hours) > 0 ? t.est_hours : 0.25));
+    const mode = el('select', { class: 'inline-select', 'data-k': 'plan-mode', 'data-id': id, 'aria-label': `What happened with ${id}`,
+      onchange: (e) => { part.hidden = need.hidden = e.target.value !== 'part'; spentWrap.hidden = !e.target.value; update(); } },
+      el('option', { value: '' }, 'Still open'), el('option', { value: 'done' }, 'Checked off'), el('option', { value: 'part' }, 'Worked on, not finished'));
+    const spentWrap = el('div', { class: 'field', hidden: true }, el('span', { class: 'field-label' }, 'Time spent'), spent);
+    return el('div', { class: 'end-row stale-row plan-open-row' },
+      el('div', { class: 'end-row-head' },
+        el('strong', {}, `${typeof gpContinued === 'function' && gpContinued(t) ? 'Continued ' : ''}${id} ${t.task}`),
+        el('span', { class: 'field-hint' }, ` ${projectName(t.project)}, ${here ? 'planned in this block' : `planned ${shortDate(date)}`}`)),
+      mode, el('div', { class: 'row' }, spentWrap, need), part);
+  };
   const staleBox = stale.length ? el('div', { class: 'stale-box' },
-    el('h3', { class: 'end-title' }, 'Still open from earlier plan blocks'),
-    el('p', { class: 'field-hint' }, 'Finished one of these? Tick it to check it off and add it to this session. Unticked ones stay open, and Regenerate moves them to a new block'),
-    stale.map(({ t, date }) => el('div', { class: 'end-row stale-row' },
-      el('label', { class: 'stale-pick' }, el('input', { type: 'checkbox', 'data-k': 'stale', value: t.ticket_id }),
-        el('span', {}, el('strong', {}, `${t.ticket_id} ${t.task}`), el('span', { class: 'field-hint' }, ` ${projectName(t.project)}, planned ${shortDate(date)}`))),
-      timeStepper(`st_${t.ticket_id}`, Number(t.est_hours) > 0 ? t.est_hours : 0.25)))) : null;
+    el('h3', { class: 'end-title' }, 'Open tasks from the plan'),
+    el('p', { class: 'field-hint' }, 'Finished one? Pick Checked off. Worked on it but not done? Pick "Worked on, not finished": the time spent is saved to this session as progress and the rest moves to the next block (or Tasks to place, marked Continued). Still open ones stay where they are, and Regenerate moves them'),
+    stale.map(planRow)) : null;
+  const planPicks = () => (staleBox ? [...staleBox.querySelectorAll('[data-k="plan-mode"]')].filter((m) => m.value).map((m) => {
+    const row = m.closest('.plan-open-row');
+    return { id: m.dataset.id, mode: m.value, hours: Number((row.querySelector(`[name="st_${m.dataset.id}"]`) || {}).value) || 0,
+      left: Number((row.querySelector(`[name="sn_${m.dataset.id}"]`) || {}).value) || 0, note: (row.querySelector('[data-k="pnote"]') || {}).value || '' };
+  }) : []);
+  if (staleBox) staleBox.addEventListener('click', () => setTimeout(update, 0));
 
   showDialog(isReview ? `Review session ${shortDate(s.date)}` : fromBlock ? `Log session ${shortDate(s.date)}` : 'End session', [
     el('div', { class: 'row' },
@@ -1765,15 +1794,25 @@ function openEndSession(s, isReview = false, opts = {}) {
       throw new Error('');
     }
     const items = collect();
-    // Ticked leftovers from earlier blocks: check them off now, then they join this session like any other task
-    const staleOn = staleBox ? [...staleBox.querySelectorAll('[data-k="stale"]:checked')].map((c) => c.value) : [];
-    if (staleOn.length) {
-      for (const id of staleOn) {
-        const hrs = Number((form.querySelector(`[name="st_${id}"]`) || {}).value) || 0.25;
-        await post('ticket/update', { ticket_id: id, complete: { what_was_done: 'done', actual_hours: hrs, ...(s.session_id ? { session_id: s.session_id } : {}) } });
+    // Open tasks from the plan: check off the finished ones, log progress on the ones worked on (Split),
+    // then they join this session like any other task
+    const picks = planPicks();
+    if (picks.some((x) => x.mode === 'part' && !(x.hours > 0))) throw new Error('Add the time spent for each task worked on');
+    const stamp = `${v.date} ${v.end}`;
+    const doneIds = [];
+    for (const x of picks) {
+      if (x.mode === 'done') {
+        await post('ticket/update', { ticket_id: x.id, complete: { what_was_done: 'done', actual_hours: x.hours || 0.25, ...(s.session_id ? { session_id: s.session_id } : {}) } });
+        doneIds.push(x.id);
+      } else if (x.mode === 'part') {
+        const res = await post('session', { action: 'log_work', ticket_id: x.id, hours: x.hours, est_hours: x.left || 0.25, note: x.note, at: stamp, session_id: s.session_id || '' });
+        const lg = ((res.result || res).log) || {};
+        if (lg.log_id) items.push({ kind: 'task', log_id: lg.log_id, hours: x.hours, what_was_done: lg.what_was_done || x.note || 'Progress, not finished yet', time_type: lg.time_type || '' });
       }
+    }
+    if (doneIds.length) {
       await load();
-      state.data.log.filter((l) => staleOn.includes(l.ticket_id) && (!l.session_id || l.session_id === s.session_id) && logDay(l) === todayIso())
+      state.data.log.filter((l) => doneIds.includes(l.ticket_id) && l.source === 'Task' && (!l.session_id || l.session_id === s.session_id) && logDay(l) === todayIso())
         .forEach((l) => items.push({ kind: 'task', log_id: l.log_id, hours: Number(l.actual_hours) || 0, what_was_done: l.what_was_done || 'done', time_type: l.time_type || '' }));
     }
     const review = submitter && submitter.value === 'review';
@@ -2001,7 +2040,15 @@ function renderHours() {
           el('span', { class: 'num' }, `${e._hours} h`)))))) : el('p', { class: 'meter-empty' }, empty));
   };
 
-  const noTime = w.entries.filter((e) => !e._hours).length;
+  // Entries with no time, named so they're easy to find (they count 0 h toward the week)
+  const noTimeList = w.entries.filter((e) => !e._hours && e.source !== 'Removed');
+  const noTime = noTimeList.length;
+  const noTimeNote = noTime ? el('div', { class: 'field-hint' },
+    `${plural(noTime, 'entry')} this week ${noTime === 1 ? 'has' : 'have'} no time, so ${noTime === 1 ? 'it counts' : 'they count'} 0 h. ${self ? 'Click one to add its time' : ''}`,
+    el('ul', { class: 'notime-list' }, noTimeList.map((e) => el('li', {},
+      self ? el('a', { href: `#log/${e.log_id}`, onclick: (ev) => { ev.preventDefault(); openLogEdit(e); } },
+        `${shortDate(e._day)}: ${[e.ticket_id, e.source === 'Calendar' ? `MEETING: ${e.task}` : e.task].filter(Boolean).join(' ')} (${e.log_id})`)
+        : `${shortDate(e._day)}: ${[e.ticket_id, e.task].filter(Boolean).join(' ')} (${e.log_id})`)))) : null;
 
   const picker = state.data.people.length > 1 ? el('label', { class: 'person-pick' }, el('span', {}, 'View hours for'),
     el('select', { onchange: (e) => { state.hoursPerson = e.target.value; render(); } },
@@ -2029,7 +2076,7 @@ function renderHours() {
       el('div', { class: 'legend' }, [...TIME_TYPES, ...(capped ? ['Planned', 'Not planned'] : [])].map((t) =>
         el('button', { type: 'button', class: 'legend-item', 'data-type': t, onclick: () => openTypeBreakdown(t, ws, person) }, t))),
       dayRow,
-      noTime ? el('p', { class: 'field-hint' }, `${plural(noTime, 'entry')} this week ${noTime === 1 ? 'has' : 'have'} no time. Add it with Edit in the Log.`) : null),
+      noTimeNote),
     set.setUp ? el('div', { class: 'panel' },
       el('div', { class: 'projects-head' }, el('h3', {}, capped ? 'Framework' : 'Where the time went'),
         self ? el('button', { type: 'button', class: 'link', onclick: () => openHoursSetup() }, 'Preferences') : null),

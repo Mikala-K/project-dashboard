@@ -630,6 +630,11 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 .gp-chip.selected { outline: 2px solid var(--link); }
 .gp-chip-main { flex: 1 1 100%; background: none; border: 0; color: var(--ink); font: inherit; text-align: left; padding: 4px 2px 4px 6px; cursor: pointer; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .gp-parent { color: var(--ink-soft); }
+.gp-cont { color: #e8b75a; font-weight: 700; font-size: .85em; text-transform: uppercase; letter-spacing: .03em; margin-right: 2px; }
+.notime-list { margin: 4px 0 0; padding-left: 18px; font-size: .9em; }
+.plan-open-row [hidden] { display: none !important; }
+.stale-row.plan-open-row { display: grid; align-items: start; justify-content: stretch; gap: 8px; }
+.plan-open-row > .inline-select { max-width: 260px; }
 .gp-est { margin: 0 0 4px 6px; background: none; border: 1px solid rgba(255,255,255,.15); color: var(--link); border-radius: 10px; font-size: 11px; padding: 1px 6px; cursor: pointer; white-space: nowrap; }
 .gp-x { background: none; border: 0; color: var(--ink-soft); font-size: 16px; cursor: pointer; padding: 0 6px; }
 .gp-here { font-size: 12px; justify-self: start; }
