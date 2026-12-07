@@ -519,6 +519,9 @@ function gpBump(ws, index) {
   const tasks = gpIds(b).map(gpTicket).filter(Boolean).sort(gpRank);
   g.blocks.splice(index, 1);
   const today = todayIso();
+  // A missed block from an earlier day bumps its work from today on
+  const from = b.date < today ? today : b.date;
+  const fromKey = b.date < today ? `${today} 00:00` : gpKey(b);
   const days = [...Array(7)].map((_, i) => addDays(ws, i)).filter((d) => d >= today && gpMain(d));
   const busyAt = (day, s, e) => g.busy.some((x) => x.date === day && gpMin(x.start) < e && gpMin(x.end) > s)
     || g.blocks.some((x) => x.date === day && gpMin(x.start) < e && gpMin(x.end) > s);
@@ -546,14 +549,15 @@ function gpBump(ws, index) {
     const est = gpEst(t);
     const high = gpPri(t) <= 1;
     const order = high
-      ? [b.date, ...days.filter((d) => d > b.date)] // Medium/High: tonight, then the next days
-      : [...days].reverse().filter((d) => d >= b.date); // Low: from the end of the week back
+      ? [from, ...days.filter((d) => d > from)] // Medium/High: tonight, then the next days
+      : [...days].reverse().filter((d) => d >= from); // Low: from the end of the week back
     let target = null;
     for (const stretch of [false, true]) {
       for (const day of order) {
         if (target) break;
-        if (!gpMain(day) && day !== b.date) continue;
-        const existing = !stretch && g.blocks.find((x) => x.date === day && !x.session_id && room(x) >= est - 0.001 && gpKey(x) > gpKey(b));
+        if (!gpMain(day) && day !== from) continue;
+        const existing = !stretch && g.blocks.find((x) => x.date === day && !x.session_id && room(x) >= est - 0.001 && gpKey(x) > fromKey
+          && !(x.date === today && gpMin(x.end) <= gpExactNow()));
         target = existing || (high ? fit(day, gpBumpWindow(day), est, stretch) || fit(day, gpMain(day), est, stretch)
           : fit(day, gpMain(day), est, stretch) || fit(day, gpBumpWindow(day), est, stretch));
       }
@@ -794,7 +798,7 @@ async function gpSave(ws, push) {
     g.blocks = (out.blocks || []).filter((b) => b.status !== 'removed').map(gpFromServer);
     g.dirty = false;
     gpClearDraft(ws);
-    g.msg = push ? `Calendar updated: ${out.created} added, ${out.updated} updated, ${out.removed} removed` : 'Saved';
+    g.msg = push ? `Saved. Calendar updated: ${out.created} added, ${out.updated} updated, ${out.removed} removed` : 'Saved';
   } catch (ex) { g.msg = ex.message; }
   gpRerender(ws);
 }
@@ -876,7 +880,8 @@ function gamePlanPanel(ws) {
             el('span', { class: 'gp-est' }, fmtMins((Number(l.actual_hours) || 0) * 60))) : null;
         }).filter(Boolean)),
         g.sel && !gpIds(b).includes(g.sel) ? el('button', { type: 'button', class: 'link gp-here', onclick: () => gpMove(ws, g.sel, i) }, `Move ${g.sel} here`) : null,
-        b.date >= today ? el('button', { type: 'button', class: 'link gp-bump', title: 'Move this block\'s work later in the week', onclick: () => gpBump(ws, i) }, 'Bump it') : null);
+        // Bump works on any block this week that isn't a session yet, missed ones from earlier days included
+        addDays(ws, 6) >= today ? el('button', { type: 'button', class: 'link gp-bump', title: 'Move this block\'s work later in the week', onclick: () => gpBump(ws, i) }, 'Bump it') : null);
       card.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', `block:${i}`); e.dataTransfer.effectAllowed = 'move'; });
       gpDropTarget(card, (v) => { if (!v.startsWith('block:')) gpMove(ws, v, i); });
       items.push({ at: b.start, node: card });
@@ -912,8 +917,9 @@ function gamePlanPanel(ws) {
       } }, g.blocks.length ? 'Regenerate game plan' : 'Generate game plan') : null,
       el('button', { type: 'button', class: 'top-btn', disabled: g.loading || null, onclick: () => gpLoad(ws, true) }, 'Refresh busy times'),
       el('button', { type: 'button', class: 'top-btn', onclick: () => gpEditBlock(ws, null) }, 'Add a block'),
-      g.dirty ? el('button', { type: 'button', class: 'top-btn', onclick: () => gpSave(ws, false) }, 'Save') : null,
-      el('button', { type: 'button', class: 'top-btn solid', disabled: !g.blocks.length || null, onclick: () => gpSave(ws, true) }, 'Push to calendar')),
+      // One button: saves the plan to the sheet and updates the calendar in the same step
+      el('button', { type: 'button', class: 'top-btn solid', disabled: !g.blocks.length || null, title: 'Saves the plan and updates your calendar',
+        onclick: () => gpSave(ws, true) }, g.dirty ? 'Save and push' : 'Push to calendar')),
     g.msg ? el('p', { class: 'field-hint gp-msg' }, g.msg) : null,
     (g.warnings || []).length ? el('p', { class: 'form-warn' }, g.warnings.join('. ')) : null,
     el('div', { class: 'gp-week' }, days.map(dayCol)),
