@@ -323,6 +323,25 @@ function gpReflow(ws, ids, afterKey) {
   return queue.map((t) => t.ticket_id); // these end up in "Tasks to place"
 }
 const gpTake = (g, id) => g.blocks.forEach((b) => { b.task_ids = gpIds(b).filter((x) => x !== id).join(', '); });
+// Order inside a block: done work and progress pieces first, then open tasks. A task that joins a block lands in
+// priority order (ahead of the first lower-ranked task), so High work sits on top; dragging can reorder after that
+const gpIsFixed = (id, b) => /^L-/.test(id) || !!gpDoneLog(id, b);
+function gpInsert(b, id, beforeId) {
+  const ids = gpIds(b).filter((x) => x !== id);
+  let at = beforeId ? ids.indexOf(beforeId) : -1;
+  if (at < 0) {
+    const t = gpTicket(id);
+    at = t ? ids.findIndex((x) => !gpIsFixed(x, b) && gpTicket(x) && gpRank(t, gpTicket(x)) < 0) : -1;
+  }
+  if (at < 0) ids.push(id); else ids.splice(at, 0, id);
+  b.task_ids = ids.join(', ');
+}
+function gpSortBlock(b) {
+  const ids = gpIds(b);
+  const fixed = ids.filter((x) => gpIsFixed(x, b) || !gpTicket(x));
+  const open = ids.filter((x) => !fixed.includes(x)).sort((x, y) => gpRank(gpTicket(x), gpTicket(y)));
+  b.task_ids = [...fixed, ...open].join(', ');
+}
 
 // ---------- finished sessions lock in their block ----------
 // A finished session replaces the plan block it overlaps (or adds one): the block takes the session's real times,
@@ -445,6 +464,7 @@ function gpGenerate(ws) {
   const nowExact = (() => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); })();
   const keep = g.blocks.filter((b) => b.date < today || b.session_id || (b.date === today && gpMin(b.start) <= nowExact));
   g.blocks = keep;
+  keep.filter((b) => !b.session_id).forEach(gpSortBlock); // High work back on top in blocks that stay
   const logged = ws <= today ? weekData(ws).total : 0;
   const meetings = gpMeetHours(g, today); // meetings still ahead count toward the week
   let left = Math.max(0, target - logged - meetings) * 60;
@@ -479,7 +499,7 @@ function gpGenerate(ws) {
     let i = byOrder.find((j) => ok(j) && room[j] >= est - 0.001);
     if (i === undefined && due) i = byOrder.find((j) => room[j] >= est - 0.001);
     if (i === undefined) { leftOver.push(t); continue; }
-    blocks[i].task_ids = [...gpIds(blocks[i]), t.ticket_id].join(', ');
+    gpInsert(blocks[i], t.ticket_id);
     room[i] = round2(room[i] - est);
   }
   // Flexible days: High and Medium work that didn't fit can stretch those blocks by up to an hour on each side
@@ -498,7 +518,7 @@ function gpGenerate(ws) {
       if (endTo <= gpMin(win[1]) + 60 && free(gpMin(b.end), endTo)) b.end = gpHM(endTo);
       else if (startTo >= gpMin(win[0]) - 60 && free(startTo, gpMin(b.start)) && (b.date !== today || startTo >= gpNowMin())) b.start = gpHM(startTo);
       else continue;
-      b.task_ids = [...gpIds(b), t.ticket_id].join(', ');
+      gpInsert(b, t.ticket_id);
       room[i] = round2(gpLen(b) - gpBlockEst(b));
       break;
     }
@@ -563,7 +583,7 @@ function gpBump(ws, index) {
       }
       if (target) break;
     }
-    if (target) target.task_ids = [...gpIds(target), t.ticket_id].join(', '); else leftOver.push(t.ticket_id);
+    if (target) gpInsert(target, t.ticket_id); else leftOver.push(t.ticket_id);
   }
   g.msg = `Bumped ${clock(b.start)} to ${clock(b.end)} on ${shortDate(b.date)}${leftOver.length ? `. No room this week for ${leftOver.join(', ')}, so ${leftOver.length === 1 ? 'it is' : 'they are'} back in Tasks to place` : ''}. Push to update your calendar.`;
   gpChanged(ws);
@@ -580,10 +600,11 @@ function gpRemoveTask(ws, id, fromIndex) {
   g.msg = back.length ? `${back.join(', ')} went back to Tasks to place` : `${id} moved to the next block with room`;
   gpChanged(ws);
 }
-function gpMove(ws, id, toIndex) {
+function gpMove(ws, id, toIndex, beforeId) {
   const g = gpState(ws);
+  if (beforeId === id) return;
   gpTake(g, id);
-  if (toIndex !== null && toIndex !== undefined && g.blocks[toIndex]) g.blocks[toIndex].task_ids = [...gpIds(g.blocks[toIndex]), id].join(', ');
+  if (toIndex !== null && toIndex !== undefined && g.blocks[toIndex]) gpInsert(g.blocks[toIndex], id, beforeId);
   g.sel = null;
   gpChanged(ws);
 }
@@ -625,6 +646,8 @@ function gpChip(ws, t, from) {
   // Double-click opens the task itself
   chip.querySelector('.gp-chip-main').addEventListener('dblclick', (e) => { e.preventDefault(); g.sel = null; openTask({ task: t }); });
   chip.addEventListener('dragstart', (e) => { e.dataTransfer.setData('text/plain', t.ticket_id); e.dataTransfer.effectAllowed = 'move'; e.stopPropagation(); });
+  // Inside a block, dropping a task on this chip puts it just above it (reorder up or down)
+  if (from !== null) gpDropTarget(chip, (v) => { if (!v.startsWith('block:')) gpMove(ws, v, from, t.ticket_id); });
   return chip;
 }
 // The session a Split on this block belongs to: the live session if it's that day, else a finished session

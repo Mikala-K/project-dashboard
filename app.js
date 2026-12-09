@@ -429,7 +429,9 @@ function projectCard(p) {
         } }, open ? 'Hide tasks' : `Show tasks (${top.length})`),
         el('button', { type: 'button', class: 'link', onclick: () => openTask({ project: p.project_id }) }, 'Add task'),
         el('a', { class: 'link', href: `#project/${encodeURIComponent(p.project_id)}` }, 'Open project'),
-        (() => { const b = pinButton(p); b.innerHTML = PIN_SVG(isPinned(p)); return b; })(),
+        // Quick tasks (pinned ones as their own buttons, then the lightning icon) sit next to the pin
+        el('span', { class: 'card-tools' }, ...quickButtons(p),
+          (() => { const b = pinButton(p); b.innerHTML = PIN_SVG(isPinned(p)); return b; })()),
       ),
       open ? (top.length ? el('ul', { class: 'task-list' }, top.map((t) => taskRow(t, { withSubtasks: true, showAssignee: true })))
         : el('p', { class: 'meter-empty' }, 'No open tasks on this project.')) : null,
@@ -2410,3 +2412,128 @@ function dialogX() {
   dlg.addEventListener('close', () => dlg.classList.remove('wide'));
   function outsideBox(e) { const r = dlg.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; }
 }());
+
+// ---------- quick tasks ----------
+// Saved task templates per project (Projects column quick_tasks, a JSON list). The lightning icon on a project
+// card opens them: run one to create the task with its saved title, notes, time type, estimate and priority,
+// make new ones, borrow one from another project, or pin one to the card as its own small button
+const QT_ICONS = {
+  video: ['Meeting or call', '<rect x="3" y="7" width="12" height="10" rx="2"/><path d="M15 11l6-3v8l-6-3z"/>'],
+  notes: ['Notes', '<path d="M6 3h9l4 4v14H6z"/><path d="M9 11h7M9 15h7M9 7h4"/>'],
+  mail: ['Email', '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>'],
+  phone: ['Phone', '<path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A16 16 0 0 1 4 5a1 1 0 0 1 1-1z"/>'],
+  check: ['Check-in', '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>'],
+  calendar: ['Planning', '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/>'],
+  bolt: ['Quick task', '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>'],
+};
+const qtSvg = (icon, size = 15) => `<svg viewBox="0 0 24 24" width="${size}" height="${size}" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round">${(QT_ICONS[icon] || QT_ICONS.bolt)[1]}</svg>`;
+function quickTasksOf(p) {
+  try { const list = JSON.parse(p.quick_tasks || '[]'); return Array.isArray(list) ? list : []; } catch (e) { return []; }
+}
+async function saveQuickTasks(p, list) {
+  const before = p.quick_tasks;
+  p.quick_tasks = JSON.stringify(list);
+  try { await post('project', { project_id: p.project_id, quick_tasks: p.quick_tasks }); }
+  catch (ex) { p.quick_tasks = before; throw ex; }
+}
+// Running a quick task creates a real task from the template, assigned to you
+async function runQuickTask(p, q) {
+  const body = { task: q.task, description: q.notes || '', project: p.project_id, assignee: state.data.user.name,
+    priority: q.priority || 'Medium', est_hours: Number(q.est_hours) || 0.5 };
+  if (q.time_type) body.time_type = q.time_type;
+  if (q.due === 'today') body.due_date = todayIso();
+  status(`Creating "${q.task}"…`);
+  try {
+    const out = await post('ticket', body);
+    const id = out.ticket_id || (out.ticket || {}).ticket_id || '';
+    await load(false, true);
+    status(`${id ? `${id} ` : ''}${q.task} added to ${p.display_name}`);
+  } catch (ex) { status(`Could not create it: ${ex.message}`); }
+}
+function quickButtons(p) {
+  const list = quickTasksOf(p);
+  const pinned = list.filter((q) => q.pinned).map((q) => {
+    const b = el('button', { type: 'button', class: 'qt-pin', title: `Quick task: ${q.task} (creates it now)`, 'aria-label': `Run quick task ${q.task}`,
+      onclick: () => runQuickTask(p, q) });
+    b.innerHTML = qtSvg(q.icon, 14);
+    b.append(el('span', {}, q.label || shortLabel(q.task)));
+    return b;
+  });
+  const open = el('button', { type: 'button', class: `qt-btn${list.length ? ' has' : ''}`, title: 'Quick tasks', 'aria-label': `Quick tasks for ${p.display_name}`,
+    onclick: () => openQuickTasks(p) });
+  open.innerHTML = qtSvg('bolt', 16);
+  if (list.length) open.append(el('span', { class: 'qt-count' }, String(list.length)));
+  return [...pinned, open];
+}
+const shortLabel = (s) => { const w = String(s).split(/\s+/).slice(0, 3).join(' '); return w.length > 22 ? `${w.slice(0, 21)}…` : w; };
+
+function openQuickTasks(p) {
+  const list = quickTasksOf(p);
+  const typeLabel = (q) => q.time_type || `${p.time_type || 'Billable'} (project default)`;
+  const save = async (next, msg) => {
+    try { await saveQuickTasks(p, next); status(msg || ''); render(); swapTo(() => openQuickTasks(p)); }
+    catch (ex) { status(`Could not save: ${ex.message}`); }
+  };
+  const rows = list.length ? list.map((q, i) => {
+    const icon = el('span', { class: 'qt-icon', title: (QT_ICONS[q.icon] || QT_ICONS.bolt)[0] }); icon.innerHTML = qtSvg(q.icon, 18);
+    return el('div', { class: 'qt-row' }, icon,
+      el('div', { class: 'qt-info' }, el('strong', {}, q.task),
+        el('span', { class: 'field-hint' }, [fmtMins((Number(q.est_hours) || 0.5) * 60), typeLabel(q), q.priority || 'Medium', q.due === 'today' ? 'due today' : ''].filter(Boolean).join(' · '))),
+      el('div', { class: 'qt-acts' },
+        el('button', { type: 'button', class: 'primary small', onclick: () => { $('dialog').close(); runQuickTask(p, q); } }, 'Run'),
+        el('label', { class: 'qt-pincheck', title: 'Show it as its own button on the project card' },
+          el('input', { type: 'checkbox', checked: q.pinned ? true : null,
+            onchange: (e) => save(list.map((x, j) => (j === i ? { ...x, pinned: e.target.checked } : x)), e.target.checked ? 'Pinned to the card' : 'Unpinned') }), ' Pin to card'),
+        el('button', { type: 'button', class: 'link', onclick: () => swapTo(() => editQuickTask(p, i)) }, 'Edit'),
+        armButton('Remove', 'Remove? Click again', () => save(list.filter((x, j) => j !== i), 'Quick task removed'))));
+  }) : [el('p', { class: 'meter-empty' }, 'No quick tasks on this project yet.')];
+  // Quick tasks saved on other projects can be copied onto this one
+  const others = state.data.projects.filter((x) => x.project_id !== p.project_id)
+    .flatMap((x) => quickTasksOf(x).map((q) => [x, q])).filter(([, q]) => !list.some((m) => m.task === q.task));
+  const borrow = others.length ? el('div', { class: 'row qt-borrow' },
+    select('borrow', [['', 'Add one from another project…'], ...others.map(([x, q], k) => [String(k), `${q.task} (${x.display_name})`])]),
+    el('button', { type: 'button', class: 'secondary small', onclick: (e) => {
+      const k = e.target.closest('.qt-borrow').querySelector('select').value;
+      if (k === '') return;
+      const [, q] = others[Number(k)];
+      save([...list, { ...q, id: `q${Date.now()}`, pinned: false }], 'Quick task added');
+    } }, 'Add')) : null;
+  showDialog(`Quick tasks: ${p.display_name}`, [
+    el('p', { class: 'form-sub' }, 'Saved tasks you can create in one click. Pin one to show it as its own button on the card'),
+    ...rows,
+    el('div', { class: 'qt-new' }, el('button', { type: 'button', class: 'secondary', onclick: () => swapTo(() => editQuickTask(p, -1)) }, '+ New quick task')),
+    borrow,
+  ], async () => {}, 'Done');
+}
+
+function editQuickTask(p, index) {
+  const list = quickTasksOf(p);
+  const q = index >= 0 ? list[index] : { icon: 'bolt', priority: 'Medium', est_hours: 0.5, due: 'today' };
+  const icons = el('div', { class: 'qt-icons', role: 'radiogroup', 'aria-label': 'Icon' },
+    Object.entries(QT_ICONS).map(([k, [label]]) => {
+      const lab = el('label', { class: 'qt-icon-pick', title: label },
+        el('input', { type: 'radio', name: 'icon', value: k, checked: (q.icon || 'bolt') === k ? true : null }));
+      lab.insertAdjacentHTML('beforeend', qtSvg(k, 18));
+      return lab;
+    }));
+  const typeOpts = [['', `Project default (${p.time_type || 'Billable'})`], ...TIME_TYPES.map((x) => [x, x])];
+  showDialog(index >= 0 ? 'Edit quick task' : 'New quick task', [
+    el('p', { class: 'form-sub' }, p.display_name),
+    field('Task title', el('input', { name: 'task', required: true, value: q.task || '', placeholder: 'Starts with an action verb' })),
+    field('Notes', el('textarea', { name: 'notes', rows: 3 }, q.notes || ''), 'Saved as the new task\'s description'),
+    el('div', { class: 'row' },
+      field('Time type', select('time_type', typeOpts, q.time_type || '')),
+      el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Estimate'), timeStepper('est_hours', Number(q.est_hours) || 0.5))),
+    el('div', { class: 'row' },
+      field('Priority', select('priority', [['High', 'High'], ['Medium', 'Medium'], ['Low', 'Low']], q.priority || 'Medium')),
+      field('Due date', select('due', [['today', 'The day I run it'], ['', 'No due date']], q.due === '' ? '' : 'today'))),
+    field('Short label on the card', el('input', { name: 'label', value: q.label || '', placeholder: 'Defaults to the first few words' })),
+    el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Icon'), icons),
+    el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'pinned', checked: q.pinned ? true : null }), ' Pin to the project card'),
+  ], async (v) => {
+    const item = { id: q.id || `q${Date.now()}`, task: v.task.trim(), notes: (v.notes || '').trim(), time_type: v.time_type || '',
+      est_hours: Number(v.est_hours) || 0.5, priority: v.priority, due: v.due, icon: v.icon || 'bolt', label: (v.label || '').trim(), pinned: !!v.pinned };
+    const next = index >= 0 ? list.map((x, j) => (j === index ? item : x)) : [...list, item];
+    await saveQuickTasks(p, next);
+  }, index >= 0 ? 'Save quick task' : 'Add quick task', () => openQuickTasks(projectOf(p.project_id) || p));
+}
