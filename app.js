@@ -93,7 +93,7 @@ async function post(path, payload) {
 const projectOf = (id) => state.data.projects.find((x) => x.project_id === id);
 // A Log entry's project can also be a client code (an umbrella client meeting that isn't tied to one project)
 const clientById = (id) => state.data.clients.find((c) => c.client === id);
-const projectName = (id) => (projectOf(id) || {}).display_name || (clientById(id) ? `${clientById(id).client} (client, no project)` : id);
+const projectName = (id) => (projectOf(id) || {}).display_name || (clientById(id) ? `${clientById(id).client} (no project)` : id);
 const clientOf = (p) => state.data.clients.find((c) => c.client === (p || {}).client) || {};
 const isSecondary = (p) => clientOf(p).relationship === 'Internal';
 const openIds = () => new Set(state.data.tickets.map((t) => t.ticket_id));
@@ -1127,7 +1127,7 @@ function openLogEdit(l) {
     loose ? field('What was it', el('input', { name: 'task', value: l.task || '' }))
       : el('p', { class: 'form-sub' }, [l.ticket_id, l.task].filter(Boolean).join(' ')),
     loose ? field('Project', select('project', [...sortProjects([...state.data.projects]).map((x) => [x.project_id, x.display_name]),
-      ...state.data.clients.map((c) => [c.client, `${c.client} (client, no project)`])], l.project),
+      ...state.data.clients.map((c) => [c.client, `${c.client} (no project)`])], l.project),
       l.source === 'Calendar' ? 'Pick the client itself for a meeting that covers several of its projects' : null) : null,
     removable ? armButton('Remove this entry', l.ticket_id && l.source !== 'Partial' ? 'Remove? The task stays closed. Click again' : 'Remove? Click again', () => deleteLogEntry(l)) : null,
     // Meetings get a short description (who and what it's about) plus a separate findings box for bullets or a summary
@@ -1191,7 +1191,7 @@ function openProject(p) {
       field('Owner', select('owner', d.people.map((n) => [n, n]), x.owner || d.user.name))),
     field('Time type', select('time_type', TIME_TYPES.map((t) => [t, t]), x.time_type || 'Billable'),
       'Default for this project\'s tasks. Any task can switch to another type'),
-    el('fieldset', { class: 'field members' }, el('legend', { class: 'field-label' }, 'WIPP Data people'),
+    el('fieldset', { class: 'field members' }, el('legend', { class: 'field-label' }, 'WIPP Data'),
       d.people.map((n) => el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'm', value: n, checked: p ? memberSet.has(n) : n === d.user.name }), n))),
     clientPeople,
     field('Tools', el('input', { name: 'tools', value: x.tools || '' }), 'Comma separated, like n8n, G Sheets, Claude TBD'),

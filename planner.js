@@ -875,7 +875,8 @@ function gamePlanPanel(ws) {
   const overlaps = (b) => g.busy.some((x) => x.date === b.date && gpMin(x.start) < gpMin(b.end) && gpMin(x.end) > gpMin(b.start));
   const dayCol = (day) => {
     const items = [];
-    g.busy.filter((x) => x.date === day).forEach((x) => items.push({ at: x.start, node: el('div', { class: gpIsMeeting(x) ? 'gp-meeting' : 'gp-busy' },
+    g.busy.filter((x) => x.date === day).forEach((x) => items.push({ at: x.start, node: el(gpIsMeeting(x) ? 'button' : 'div', gpIsMeeting(x)
+      ? { type: 'button', class: 'gp-meeting', title: 'Preview this meeting', onclick: () => gpMeetingPreview(x) } : { class: 'gp-busy' },
       `${clock(x.start)} to ${x.end === '24:00' ? 'midnight' : clock(x.end)}`, el('span', {}, gpIsMeeting(x) ? x.source.replace(/^Meeting: /, 'Meeting: ') : 'Busy')) }));
     // One-off check-offs outside any session show like meetings and sessions do
     gpLooseOn(ws, day).forEach((l) => {
@@ -979,4 +980,30 @@ function gamePlanPanel(ws) {
     tray);
   box.addEventListener('toggle', () => { try { localStorage.setItem('pd_gp_open', box.open ? 'yes' : 'no'); } catch (e) { /* ignore */ } });
   return box;
+}
+
+// Meeting preview: the calendar's title and time, plus its Log entry once the calendar bridge has logged it
+// (description, findings and outcome, project or client, time type), with Edit entry and Open in the Log
+function gpMeetingPreview(x) {
+  const title = String(x.source || '').replace(/^Meeting:\s*/, '');
+  const norm = (v) => String(v || '').toLowerCase().replace(/\s+/g, ' ').trim();
+  const logged = gpLogMeetings(x.date).find((l) => norm(l.task) === norm(title))
+    || gpLogMeetings(x.date).find((l) => stampOf(l.completed_at).slice(11, 16) === String(x.start).slice(0, 5));
+  const findings = logged ? String(logged.what_changed || '').split(/\n+/).map((v) => v.replace(/^[•\-*]\s*/, '').trim()).filter(Boolean) : [];
+  const dlg = $('dialog');
+  dlg.replaceChildren(el('div', { class: 'form meeting-preview' },
+    el('h2', {}, title || 'Meeting'),
+    el('p', { class: 'form-sub' }, `${shortDate(x.date)}, ${clock(x.start)} to ${x.end === '24:00' ? 'midnight' : clock(x.end)}`),
+    logged ? el('div', { class: 'meeting-facts' },
+      el('p', {}, el('strong', {}, 'Logged as '), `${projectName(logged.project)} · ${typeOf(logged)} · ${fmtMins((Number(logged.actual_hours) || 0) * 60)}`),
+      logged.what_was_done ? el('p', {}, el('strong', {}, 'Description '), logged.what_was_done) : null,
+      findings.length ? el('div', {}, el('strong', {}, 'Meeting findings and outcome'), el('ul', { class: 'client-list' }, findings.map((f) => el('li', {}, f))))
+        : el('p', { class: 'field-hint' }, 'No findings yet. Add them with Edit entry.'))
+      : el('p', { class: 'field-hint' }, x.date > todayIso() || (x.date === todayIso() && gpMin(x.end) > gpExactNow())
+        ? 'Upcoming. The calendar bridge logs it within an hour after it ends.' : 'Not in the Log yet. The calendar bridge checks hourly.'),
+    el('div', { class: 'form-actions' },
+      el('button', { type: 'button', class: 'secondary', onclick: () => dlg.close() }, 'Close'),
+      logged ? el('a', { class: 'secondary btn-link', href: `#log/${logged.log_id}`, onclick: () => dlg.close() }, 'Open in the Log') : null,
+      logged ? el('button', { type: 'button', class: 'primary', onclick: () => { dlg.close(); openLogEdit(logged); } }, 'Edit entry') : null)));
+  dlg.showModal();
 }
