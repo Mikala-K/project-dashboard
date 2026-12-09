@@ -137,9 +137,37 @@ const draftKey = (ws) => `pd_plan_${state.data.user.name}_${ws}`;
 function gpChanged(ws) {
   const g = gpState(ws);
   g.dirty = true;
+  gpFit(g);
   gpSort(g);
   try { localStorage.setItem(draftKey(ws), JSON.stringify(g.blocks)); } catch (e) { /* private mode */ }
   gpRerender(ws);
+}
+// Blocks size themselves to their tasks: adding a task or raising an estimate extends the block's end, and taking
+// time out shrinks it back, never below the length it was planned at (kept as base_end while it's stretched).
+// Past days and finished sessions stay as they are. Running into a busy time or past preferred hours only warns
+function gpFit(g) {
+  const today = todayIso();
+  let changed = 0;
+  for (const b of g.blocks) {
+    if (b.session_id || b.date < today) continue;
+    const start = gpMin(b.start);
+    const need = Math.ceil((gpBlockEst(b) * 60) / 15) * 15;
+    const planned = gpMin(b.base_end || b.end);
+    const end = Math.min(1440, Math.max(planned, start + need));
+    if (end === gpMin(b.end)) continue;
+    if (end > planned) b.base_end = b.base_end || b.end; else delete b.base_end;
+    b.end = gpHM(end);
+    changed++;
+  }
+  return changed;
+}
+// What a block runs into: a busy time or meeting on the calendar, or another block that day
+function gpClash(g, b) {
+  const s = gpMin(b.start); const e = gpMin(b.end);
+  const busy = g.busy.find((x) => x.date === b.date && gpMin(x.start) < e && gpMin(x.end) > s);
+  if (busy) return `Runs into ${gpIsMeeting(busy) ? String(busy.source).replace(/^Meeting: /, '') : 'a busy time'} at ${clock(busy.start)}`;
+  const other = g.blocks.find((x) => x !== b && x.date === b.date && gpMin(x.start) < e && gpMin(x.end) > s);
+  return other ? `Runs into your ${clock(other.start)} block` : '';
 }
 function gpClearDraft(ws) { try { localStorage.removeItem(draftKey(ws)); } catch (e) { /* ignore */ } }
 const gpFromServer = (b) => ({ ...b, focusCustom: !b.session_id && !!b.focus && b.focus !== gpAutoFocus(b) && b.focus !== 'WIPP work' });
@@ -391,6 +419,7 @@ function gpLockSessions(ws) {
     changed += leftovers.length;
   }
   changed += gpSyncPartials(ws);
+  changed += gpFit(g);
   if (changed) {
     g.msg = 'Finished sessions locked into the plan. Push to update your calendar.';
     gpChanged(ws);
@@ -705,7 +734,7 @@ function gpEditEst(ws, t) {
   ], async (v) => {
     await post('ticket/update', { ticket_id: t.ticket_id, est_hours: v.est_hours });
     t.est_hours = v.est_hours;
-  }, 'Save estimate');
+  }, 'Save estimate', () => { if (gpFit(gpState(ws))) gpChanged(ws); });
 }
 
 // Tasks checked off this week that aren't in a session yet, closest to the block's day first
@@ -880,12 +909,13 @@ function gamePlanPanel(ws) {
       const over = est > len + 0.01;
       // Only flag hours outside the window on days that aren't marked Flexible
       const outside = !gpPast(b) && !gpInHours(b) && !(gpMain(b.date) || [])[3];
-      const card = el('div', { class: `gp-block${over ? ' over' : ''}${overlaps(b) ? ' clash' : ''}${b.status === 'missed' ? ' missed' : ''}`, draggable: 'true' },
+      const clash = gpClash(g, b);
+      const card = el('div', { class: `gp-block${over ? ' over' : ''}${clash ? ' clash' : ''}${b.status === 'missed' ? ' missed' : ''}`, draggable: 'true' },
         el('button', { type: 'button', class: 'gp-time', title: 'Drag to an open slot to move it, or click to edit', onclick: () => gpEditBlock(ws, i) }, `${clock(b.start)} to ${clock(b.end)}`,
           el('span', {}, b.status === 'missed' ? 'no session' : `${fmtMins(len * 60)}`)),
         el('div', { class: 'gp-meter' }, el('div', { style: `width: ${Math.min(100, len ? (est / len) * 100 : 0)}%` })),
         el('p', { class: 'gp-fit' }, over ? `Tasks add up to ${fmtMins(est * 60)}, longer than this block` : `${fmtMins(est * 60)} of tasks planned`),
-        overlaps(b) ? el('p', { class: 'gp-fit warn' }, 'Overlaps a busy time') : null,
+        clash ? el('p', { class: 'gp-fit warn' }, `${clash}. Heads up only; it still saves and locks in`) : null,
         outside ? el('p', { class: 'gp-fit warn' }, 'Extends outside your preferred working hours') : null,
         el('div', { class: 'gp-chips' }, gpIds(b).map((id) => {
           const piece = gpPiece(id);

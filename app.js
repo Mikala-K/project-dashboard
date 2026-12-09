@@ -372,7 +372,7 @@ function renderProjects() {
   if (new URLSearchParams(location.search).get('preview') === 'maintenance') wrap.append(...maintenancePreview());
   if (state.client !== 'all') {
     const c = d.clients.find((x) => x.client === state.client);
-    if (c) wrap.append(el('p', { class: 'client-line' }, el('strong', {}, c.company_name || c.client), c.primary_contacts ? `Contacts: ${c.primary_contacts}` : null));
+    if (c) wrap.append(clientCard(c));
   }
   const projects = sortProjects(d.projects
     .filter((p) => state.client === 'all' || p.client === state.client)
@@ -2536,4 +2536,43 @@ function editQuickTask(p, index) {
     const next = index >= 0 ? list.map((x, j) => (j === index ? item : x)) : [...list, item];
     await saveQuickTasks(p, next);
   }, index >= 0 ? 'Save quick task' : 'Add quick task', () => openQuickTasks(projectOf(p.project_id) || p));
+}
+
+// ---------- client details ----------
+// Picking a client chip shows its details card above that client's projects: company, relationship,
+// contacts (one per line) and background notes, editable from the card (Clients tab)
+const linesOf = (v) => String(v || '').split(/\n+/).map((x) => x.trim()).filter(Boolean);
+function clientCard(c) {
+  let shut = false;
+  try { shut = localStorage.getItem(`pd_client_shut_${c.client}`) === '1'; } catch (e) { shut = false; }
+  const contacts = linesOf(c.primary_contacts).length > 1 ? linesOf(c.primary_contacts) : String(c.primary_contacts || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const notes = linesOf(c.notes);
+  const body = el('div', { class: 'client-body', hidden: shut || null },
+    contacts.length ? el('div', { class: 'client-section' }, el('span', { class: 'client-label' }, 'Contacts'),
+      el('ul', { class: 'client-list' }, contacts.map((x) => el('li', {}, x)))) : null,
+    notes.length ? el('div', { class: 'client-section' }, el('span', { class: 'client-label' }, 'Background and notes'),
+      el('ul', { class: 'client-list' }, notes.map((x) => el('li', {}, x))))
+      : el('p', { class: 'meter-empty' }, 'No notes yet. Use Edit to add background, contacts and context.'));
+  const toggle = el('button', { type: 'button', class: 'link', 'aria-expanded': String(!shut), onclick: () => {
+    shut = !shut; body.hidden = shut; toggle.textContent = shut ? 'Show details' : 'Hide details'; toggle.setAttribute('aria-expanded', String(!shut));
+    try { localStorage.setItem(`pd_client_shut_${c.client}`, shut ? '1' : '0'); } catch (e) { /* per-browser only */ }
+  } }, shut ? 'Show details' : 'Hide details');
+  return el('article', { class: 'client-card' },
+    el('div', { class: 'client-head' },
+      el('div', {}, el('h3', {}, c.company_name || c.client),
+        el('span', { class: 'field-hint' }, ['Client details', c.relationship].filter(Boolean).join(' · '))),
+      el('div', { class: 'client-acts' }, toggle, el('button', { type: 'button', class: 'link', onclick: () => editClient(c) }, 'Edit'))),
+    body);
+}
+function editClient(c) {
+  showDialog(`Client details: ${c.client}`, [
+    el('div', { class: 'row' },
+      field('Company name', el('input', { name: 'company_name', value: c.company_name || '' })),
+      field('Relationship', el('input', { name: 'relationship', value: c.relationship || '', placeholder: 'Primary, Partner, Internal' }))),
+    field('Contacts', el('textarea', { name: 'primary_contacts', rows: 3 }, c.primary_contacts || ''), 'One per line: name, role, email'),
+    field('Background and notes', el('textarea', { name: 'notes', rows: 10 }, c.notes || ''), 'One point per line; each line shows as a bullet'),
+  ], async (v) => {
+    await post('session', { action: 'client_save', client: c.client, company_name: v.company_name, relationship: v.relationship,
+      primary_contacts: v.primary_contacts, notes: v.notes });
+  }, 'Save client details');
 }

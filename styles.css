@@ -727,3 +727,11 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 .qt-icon-pick input { position: absolute; opacity: 0; pointer-events: none; }
 .qt-icon-pick:has(input:checked) { color: #e8b75a; border-color: #e8b75a; background: rgba(232, 183, 90, 0.12); }
 button.small { padding: 4px 12px; font-size: 13px; }
+/* Client details card (shows above a client's projects when its chip is picked) */
+.client-card { grid-column: 1 / -1; background: var(--panel, #1b1d2b); border: 1px solid var(--line); border-left: 3px solid #1d8fb3; border-radius: 12px; padding: 14px 18px; margin-bottom: 4px; }
+.client-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.client-head h3 { margin: 0 0 2px; }
+.client-acts { display: flex; gap: 14px; }
+.client-body { margin-top: 10px; display: grid; gap: 10px; }
+.client-label { display: block; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-soft); margin-bottom: 4px; }
+.client-list { margin: 0; padding-left: 18px; display: grid; gap: 4px; line-height: 1.45; }
