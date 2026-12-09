@@ -91,7 +91,9 @@ async function post(path, payload) {
 
 // ---------- data lookups ----------
 const projectOf = (id) => state.data.projects.find((x) => x.project_id === id);
-const projectName = (id) => (projectOf(id) || {}).display_name || id;
+// A Log entry's project can also be a client code (an umbrella client meeting that isn't tied to one project)
+const clientById = (id) => state.data.clients.find((c) => c.client === id);
+const projectName = (id) => (projectOf(id) || {}).display_name || (clientById(id) ? `${clientById(id).client} (client, no project)` : id);
 const clientOf = (p) => state.data.clients.find((c) => c.client === (p || {}).client) || {};
 const isSecondary = (p) => clientOf(p).relationship === 'Internal';
 const openIds = () => new Set(state.data.tickets.map((t) => t.ticket_id));
@@ -412,7 +414,7 @@ function projectCard(p) {
   const tasks = tasksOfProject(p.project_id);
   const ids = new Set(tasks.map((t) => t.ticket_id));
   const top = tasks.filter((t) => isTopLevel(t, ids)).sort(byStatusThenId);
-  const facts = [taskCounts(p.project_id), hoursText(p), p.members ? `Team: ${p.members}` : ''].filter(Boolean);
+  const facts = [taskCounts(p.project_id), hoursText(p), p.members ? `Team: ${p.members}` : '', p.client_contacts ? `${p.client} contacts: ${p.client_contacts}` : ''].filter(Boolean);
   const isPreview = String(p.project_id).startsWith('preview');
   return el('article', { class: `project${CLOSED.includes(p.status) ? ' closed' : ''}` },
     el('h3', {}, isPreview ? p.display_name : el('a', { href: `#project/${encodeURIComponent(p.project_id)}`, class: 'project-link' }, p.display_name)),
@@ -1124,7 +1126,9 @@ function openLogEdit(l) {
   showDialog('Edit log entry', [
     loose ? field('What was it', el('input', { name: 'task', value: l.task || '' }))
       : el('p', { class: 'form-sub' }, [l.ticket_id, l.task].filter(Boolean).join(' ')),
-    loose ? field('Project', select('project', sortProjects([...state.data.projects]).map((x) => [x.project_id, x.display_name]), l.project)) : null,
+    loose ? field('Project', select('project', [...sortProjects([...state.data.projects]).map((x) => [x.project_id, x.display_name]),
+      ...state.data.clients.map((c) => [c.client, `${c.client} (client, no project)`])], l.project),
+      l.source === 'Calendar' ? 'Pick the client itself for a meeting that covers several of its projects' : null) : null,
     removable ? armButton('Remove this entry', l.ticket_id && l.source !== 'Partial' ? 'Remove? The task stays closed. Click again' : 'Remove? Click again', () => deleteLogEntry(l)) : null,
     // Meetings get a short description (who and what it's about) plus a separate findings box for bullets or a summary
     l.source === 'Calendar'
@@ -1167,7 +1171,18 @@ function openProject(p) {
   const d = state.data;
   const x = p || {};
   const memberSet = new Set(split(x.members));
-  showDialog(p ? `Edit ${x.display_name}` : 'New project', [
+  // Who from the client is involved: checkboxes from the client's contacts, following the Client picker
+  const picked = new Set(split(x.client_contacts));
+  const clientPeople = el('fieldset', { class: 'field members' });
+  const drawClientPeople = (code) => {
+    const people = contactsOf(d.clients.find((c) => c.client === code));
+    clientPeople.replaceChildren(el('legend', { class: 'field-label' }, `${code || 'Client'} contacts`),
+      ...(people.length ? people.map((cp) => el('label', { class: 'check', title: [cp.role, cp.email].filter(Boolean).join(' · ') },
+        el('input', { type: 'checkbox', name: 'cc', value: cp.name, checked: picked.has(cp.name) || null }), cp.name, cp.role ? el('span', { class: 'field-hint' }, ` ${cp.role}`) : null))
+        : [el('span', { class: 'field-hint' }, 'No contacts saved for this client yet (add them on its client card)')]));
+  };
+  drawClientPeople(x.client || (d.clients[0] || {}).client);
+  const pform = showDialog(p ? `Edit ${x.display_name}` : 'New project', [
     el('div', { class: 'row' },
       field('Client', select('client', d.clients.map((c) => [c.client, c.client]), x.client || '')),
       field('Project name', el('input', { name: 'project', required: true, value: x.project || '' }))),
@@ -1176,8 +1191,9 @@ function openProject(p) {
       field('Owner', select('owner', d.people.map((n) => [n, n]), x.owner || d.user.name))),
     field('Time type', select('time_type', TIME_TYPES.map((t) => [t, t]), x.time_type || 'Billable'),
       'Default for this project\'s tasks. Any task can switch to another type'),
-    el('fieldset', { class: 'field members' }, el('legend', { class: 'field-label' }, 'Members'),
+    el('fieldset', { class: 'field members' }, el('legend', { class: 'field-label' }, 'WIPP Data people'),
       d.people.map((n) => el('label', { class: 'check' }, el('input', { type: 'checkbox', name: 'm', value: n, checked: p ? memberSet.has(n) : n === d.user.name }), n))),
+    clientPeople,
     field('Tools', el('input', { name: 'tools', value: x.tools || '' }), 'Comma separated, like n8n, G Sheets, Claude TBD'),
     field('Categories', el('input', { name: 'categories', value: x.categories || '' }), 'Parts tasks get sorted into, like Softr front end, Xano back end'),
     el('div', { class: 'row' },
@@ -1197,10 +1213,13 @@ function openProject(p) {
     v.links = links;
     delete v.link_name; delete v.link_url;
     const members = [...form.querySelectorAll('input[name="m"]:checked')].map((i) => i.value).join(', ');
-    delete v.m;
-    await post('project', { ...(p ? { project_id: x.project_id } : {}), ...v, members });
+    const clientContacts = [...form.querySelectorAll('input[name="cc"]:checked')].map((i) => i.value).join(', ');
+    delete v.m; delete v.cc;
+    await post('project', { ...(p ? { project_id: x.project_id } : {}), ...v, members, client_contacts: clientContacts });
     status(p ? 'Project saved' : 'Project added');
   }, p ? 'Save project' : 'Add project');
+  const pick = pform.querySelector('select[name="client"]');
+  if (pick) pick.addEventListener('change', () => drawClientPeople(pick.value));
 }
 
 // ---------- sessions ----------
@@ -1324,6 +1343,24 @@ function poll() {
   load(true, true);
 }
 
+// The planned block a running session belongs to: the block on that day whose time overlaps the session so far
+// (a timer started anywhere inside a planned block links to it). Loads that week's plan once if it isn't yet
+function ensurePlan(date) {
+  if (typeof gpOpenBlocksOn !== 'function' || typeof gpLoad !== 'function') return Promise.resolve();
+  if (gpOpenBlocksOn(date) !== null) return Promise.resolve();
+  state.planLoads = state.planLoads || {};
+  const ws = mondayOf(date);
+  if (!state.planLoads[ws]) state.planLoads[ws] = gpLoad(ws).catch(() => {}).finally(() => { renderSessionBar(); });
+  return state.planLoads[ws];
+}
+function sessionBlock(s) {
+  if (!s || typeof gpOpenBlocksOn !== 'function') return undefined;
+  const list = gpOpenBlocksOn(s.date || todayIso());
+  if (list === null) return undefined; // plan not loaded yet
+  const a = hmToMin(String(s.start).slice(0, 5));
+  const b = Math.max(a + 1, s.end ? hmToMin(String(s.end).slice(0, 5)) : hmToMin(nowHM()));
+  return list.find((x) => hmToMin(x.start) < b && (x.end === '24:00' ? 1440 : hmToMin(x.end)) > a) || null;
+}
 function renderSessionBar() {
   if (!state.data) return;
   const s = liveSession();
@@ -1339,12 +1376,18 @@ function renderSessionBar() {
       el('span', {}, paused ? `Paused at ${clock(String(s.paused_at).slice(11))}` : `Working since ${clock(s.start)}`),
       el('button', { type: 'button', class: 'link session-edit', title: 'Change when this session started', onclick: () => openAdjustStart(s) }, 'Edit start'),
       el('strong', {}, fmtMins(sessionMinutes(s))),
+      (() => {
+        const blk = sessionBlock(s);
+        if (blk === undefined) { ensurePlan(s.date || todayIso()); return null; }
+        return el('span', { class: `session-plan${blk ? '' : ' none'}`, title: blk ? 'The close-out pulls in this block\'s tasks; Edit start can snap to it' : 'No planned block overlaps this session yet' },
+          blk ? `Planned block ${clock(blk.start)} to ${clock(blk.end)}` : 'Pop-up session, no planned block');
+      })(),
       done ? el('span', { class: 'session-count' }, `${plural(done, 'task')} checked off`) : null,
       el('span', { class: 'session-actions' },
         paused
           ? el('button', { type: 'button', class: 'top-btn', onclick: () => sessionAction('resume') }, 'Resume')
           : el('button', { type: 'button', class: 'top-btn', onclick: () => openPause() }, 'Pause'),
-        el('button', { type: 'button', class: 'top-btn solid', onclick: () => openEndSession(s) }, 'End session'))));
+        el('button', { type: 'button', class: 'top-btn solid', onclick: async () => { await ensurePlan(s.date || todayIso()); openEndSession(s); } }, 'End session'))));
   }
   if (review.length) {
     parts.push(el('div', { class: 'session-review' },
@@ -1418,7 +1461,7 @@ function openPause() {
   dlg.showModal();
 }
 
-const clientCode = (projectId) => (projectOf(projectId) || {}).client || 'WIPP';
+const clientCode = (projectId) => (projectOf(projectId) || {}).client || (clientById(projectId) || {}).client || 'WIPP';
 const typeOf = (l) => l.time_type
   || (l.source === 'Calendar' ? (isSecondary(projectOf(l.project) || {}) ? 'Internal' : 'Non-billable') : '') || (state.data.tickets.find((t) => t.ticket_id === l.ticket_id) || {}).time_type || (projectOf(l.project) || {}).time_type || 'Billable';
 
@@ -1997,7 +2040,7 @@ function renderHours() {
   const clientGroups = (type, onlyClients) => {
     const groups = new Map();
     for (const e of w.entries.filter((x) => [].concat(type).includes(x._type))) {
-      const p = projectOf(e.project) || {};
+      const p = projectOf(e.project) || (clientById(e.project) ? { client: e.project } : {});
       if (onlyClients && isSecondary(p)) continue;
       const c = p.client || 'WIPP';
       if (!groups.has(c)) groups.set(c, []);
@@ -2539,40 +2582,76 @@ function editQuickTask(p, index) {
 }
 
 // ---------- client details ----------
-// Picking a client chip shows its details card above that client's projects: company, relationship,
-// contacts (one per line) and background notes, editable from the card (Clients tab)
+// Picking a client chip shows its details card above that client's projects: name, contacts and background notes.
+// Collapsed, it's a slim row you can open. Contacts are saved as a JSON list in primary_contacts
+// ([{name, role, email, extra}]); older plain text ("Raven, Darcii") still reads as names
 const linesOf = (v) => String(v || '').split(/\n+/).map((x) => x.trim()).filter(Boolean);
+function contactsOf(c) {
+  const raw = String((c || {}).primary_contacts || '').trim();
+  if (!raw) return [];
+  try { const list = JSON.parse(raw); if (Array.isArray(list)) return list.filter((x) => x && x.name); } catch (e) { /* plain text */ }
+  return (linesOf(raw).length > 1 ? linesOf(raw) : raw.split(',')).map((x) => x.trim()).filter(Boolean).map((name) => ({ name }));
+}
 function clientCard(c) {
   let shut = false;
   try { shut = localStorage.getItem(`pd_client_shut_${c.client}`) === '1'; } catch (e) { shut = false; }
-  const contacts = linesOf(c.primary_contacts).length > 1 ? linesOf(c.primary_contacts) : String(c.primary_contacts || '').split(',').map((x) => x.trim()).filter(Boolean);
+  const contacts = contactsOf(c);
   const notes = linesOf(c.notes);
-  const body = el('div', { class: 'client-body', hidden: shut || null },
+  const body = el('div', { class: 'client-body' },
+    c.relationship ? el('span', { class: 'field-hint' }, `Relationship: ${c.relationship}`) : null,
     contacts.length ? el('div', { class: 'client-section' }, el('span', { class: 'client-label' }, 'Contacts'),
-      el('ul', { class: 'client-list' }, contacts.map((x) => el('li', {}, x)))) : null,
+      el('ul', { class: 'client-list' }, contacts.map((x) => el('li', {}, el('strong', {}, x.name),
+        [x.role, x.email].filter(Boolean).length ? ` · ${[x.role, x.email].filter(Boolean).join(' · ')}` : '',
+        x.extra ? el('span', { class: 'field-hint' }, ` (${x.extra})`) : null)))) : null,
     notes.length ? el('div', { class: 'client-section' }, el('span', { class: 'client-label' }, 'Background and notes'),
       el('ul', { class: 'client-list' }, notes.map((x) => el('li', {}, x))))
       : el('p', { class: 'meter-empty' }, 'No notes yet. Use Edit to add background, contacts and context.'));
-  const toggle = el('button', { type: 'button', class: 'link', 'aria-expanded': String(!shut), onclick: () => {
-    shut = !shut; body.hidden = shut; toggle.textContent = shut ? 'Show details' : 'Hide details'; toggle.setAttribute('aria-expanded', String(!shut));
+  const card = el('article', { class: `client-card${shut ? ' shut' : ''}` });
+  const toggle = el('button', { type: 'button', class: 'link', 'aria-expanded': String(!shut) }, shut ? 'Show details' : 'Hide details');
+  const flip = () => {
+    shut = !shut;
+    card.classList.toggle('shut', shut);
+    toggle.textContent = shut ? 'Show details' : 'Hide details';
+    toggle.setAttribute('aria-expanded', String(!shut));
     try { localStorage.setItem(`pd_client_shut_${c.client}`, shut ? '1' : '0'); } catch (e) { /* per-browser only */ }
-  } }, shut ? 'Show details' : 'Hide details');
-  return el('article', { class: 'client-card' },
+  };
+  toggle.addEventListener('click', flip);
+  card.append(
     el('div', { class: 'client-head' },
-      el('div', {}, el('h3', {}, c.company_name || c.client),
-        el('span', { class: 'field-hint' }, ['Client details', c.relationship].filter(Boolean).join(' · '))),
+      el('h3', { class: 'client-title' }, el('button', { type: 'button', class: 'client-name', onclick: flip }, c.company_name || c.client),
+        el('span', { class: 'client-tag' }, 'Client details')),
       el('div', { class: 'client-acts' }, toggle, el('button', { type: 'button', class: 'link', onclick: () => editClient(c) }, 'Edit'))),
     body);
+  return card;
+}
+function contactRow(x = {}) {
+  const extra = el('input', { 'data-k': 'extra', value: x.extra || '', placeholder: 'Phone, note, anything else' });
+  const extraWrap = el('div', { class: 'contact-extra', hidden: x.extra ? null : true }, extra);
+  const row = el('div', { class: 'contact-row' },
+    el('div', { class: 'contact-main' },
+      el('input', { 'data-k': 'name', value: x.name || '', placeholder: 'Name', 'aria-label': 'Contact name' }),
+      el('input', { 'data-k': 'role', value: x.role || '', placeholder: 'Role', 'aria-label': 'Role' }),
+      el('input', { 'data-k': 'email', type: 'email', value: x.email || '', placeholder: 'Email', 'aria-label': 'Email' }),
+      el('button', { type: 'button', class: 'link', title: 'Add more info', onclick: () => { extraWrap.hidden = false; extra.focus(); } }, '+ Info'),
+      el('button', { type: 'button', class: 'link remove', 'aria-label': 'Remove this contact', onclick: () => row.remove() }, '×')),
+    extraWrap);
+  return row;
 }
 function editClient(c) {
+  const list = el('div', { class: 'contact-list' }, (contactsOf(c).length ? contactsOf(c) : [{}]).map(contactRow));
   showDialog(`Client details: ${c.client}`, [
     el('div', { class: 'row' },
       field('Company name', el('input', { name: 'company_name', value: c.company_name || '' })),
       field('Relationship', el('input', { name: 'relationship', value: c.relationship || '', placeholder: 'Primary, Partner, Internal' }))),
-    field('Contacts', el('textarea', { name: 'primary_contacts', rows: 3 }, c.primary_contacts || ''), 'One per line: name, role, email'),
+    el('div', { class: 'field' }, el('span', { class: 'field-label' }, 'Contacts'), list,
+      el('button', { type: 'button', class: 'link', onclick: () => list.append(contactRow()) }, '+ Add another contact')),
     field('Background and notes', el('textarea', { name: 'notes', rows: 10 }, c.notes || ''), 'One point per line; each line shows as a bullet'),
-  ], async (v) => {
+  ], async (v, form) => {
+    const contacts = [...form.querySelectorAll('.contact-row')].map((r) => {
+      const get = (k) => r.querySelector(`[data-k="${k}"]`).value.trim();
+      return { name: get('name'), role: get('role'), email: get('email'), extra: get('extra') };
+    }).filter((x) => x.name).map((x) => Object.fromEntries(Object.entries(x).filter(([, val]) => val)));
     await post('session', { action: 'client_save', client: c.client, company_name: v.company_name, relationship: v.relationship,
-      primary_contacts: v.primary_contacts, notes: v.notes });
+      primary_contacts: contacts.length ? JSON.stringify(contacts) : '', notes: v.notes });
   }, 'Save client details');
 }
