@@ -544,6 +544,11 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 .end-summary span { font-size: 12px; color: var(--ink-soft); }
 .end-summary strong { font-family: var(--font-head); font-weight: 500; font-size: 18px; }
 .end-summary .worked strong { color: var(--link); }
+.end-summary { position: sticky; top: -1px; z-index: 3; box-shadow: 0 6px 14px rgba(0,0,0,.35); }
+.end-summary em { font-style: normal; font-size: 11px; color: var(--ink-soft); }
+.end-summary .tally strong { color: #4fc3a1; }
+.end-summary .tally.over strong, .end-summary .tally.over em { color: #f0788a; }
+.end-summary .tally.short strong, .end-summary .tally.short em { color: #e8b75a; }
 .end-row.misc { border-style: dashed; }
 
 .pin-btn { margin-left: auto; background: none; border: 1px solid transparent; border-radius: 50%; width: 30px; height: 30px; display: grid; place-items: center; color: var(--ink-soft); padding: 0; }

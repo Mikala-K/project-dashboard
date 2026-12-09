@@ -1674,13 +1674,16 @@ function openEndSession(s, isReview = false, opts = {}) {
     const miscM = rowMins(miscRow, '.stepper input[type="hidden"]');
     worked = taskM + extraM + miscM;
     const gap = dur - brk - worked;
+    // One running tally, pinned while scrolling: time to fill (start to end, minus break) against what's accounted for
+    const state2 = Math.abs(gap) < 3 ? 'match' : gap < 0 ? 'over' : 'short';
     summary.replaceChildren(
-      el('div', {}, el('span', {}, 'Session'), el('strong', {}, fmtH(dur))),
+      el('div', {}, el('span', {}, 'Time to fill'), el('strong', {}, fmtH(dur - brk)),
+        el('em', {}, brk ? `${fmtH(dur)} minus ${fmtMins(brk)} break` : `${clock(startIn.value)} to ${clock(endIn.value)}`)),
       el('div', {}, el('span', {}, 'Tasks'), el('strong', {}, fmtH(taskM))),
       el('div', {}, el('span', {}, 'Extras'), el('strong', {}, fmtH(extraM))),
-      el('div', {}, el('span', {}, 'Misc'), el('strong', {}, fmtH(miscM))),
-      el('div', {}, el('span', {}, 'Break'), el('strong', {}, fmtMins(brk))),
-      el('div', { class: 'worked' }, el('span', {}, 'Hours worked'), el('strong', {}, fmtH(worked))));
+      el('div', {}, el('span', {}, miscTouched ? 'Misc (set by you)' : 'Misc (auto)'), el('strong', {}, fmtH(miscM))),
+      el('div', { class: `tally ${state2}` }, el('span', {}, 'Accounted for'), el('strong', {}, fmtH(worked)),
+        el('em', {}, state2 === 'match' ? 'Matches the session' : state2 === 'over' ? `${fmtMins(-gap)} over` : `${fmtMins(gap)} left to fill`)));
     warn.hidden = Math.abs(gap) < 3;
     warn.textContent = gap < 0
       ? `Session task time exceeds session duration by ${fmtMins(-gap)}. Trim task times, misc or break.`
@@ -1852,13 +1855,15 @@ function openEndSession(s, isReview = false, opts = {}) {
       } else if (x.mode === 'part') {
         const res = await post('session', { action: 'log_work', ticket_id: x.id, hours: x.hours, est_hours: x.left || 0.25, note: x.note, at: stamp, session_id: s.session_id || '' });
         const lg = ((res.result || res).log) || {};
-        if (lg.log_id) items.push({ kind: 'task', log_id: lg.log_id, hours: x.hours, what_was_done: lg.what_was_done || x.note || 'Progress, not finished yet', time_type: lg.time_type || '' });
+        if (lg.log_id) items.push({ kind: 'task', log_id: lg.log_id, hours: x.hours, what_was_done: lg.what_was_done || x.note || 'Progress, not finished yet', time_type: lg.time_type || '',
+          project: lg.project || (gpTicket(x.id) || {}).project || '', task: lg.task || (gpTicket(x.id) || {}).task || '' });
       }
     }
     if (doneIds.length) {
       await load();
       state.data.log.filter((l) => doneIds.includes(l.ticket_id) && l.source === 'Task' && (!l.session_id || l.session_id === s.session_id) && logDay(l) === todayIso())
-        .forEach((l) => items.push({ kind: 'task', log_id: l.log_id, hours: Number(l.actual_hours) || 0, what_was_done: l.what_was_done || 'done', time_type: l.time_type || '' }));
+        .forEach((l) => items.push({ kind: 'task', log_id: l.log_id, hours: Number(l.actual_hours) || 0, what_was_done: l.what_was_done || 'done', time_type: l.time_type || '',
+          project: l.project || '', task: l.task || '' }));
     }
     const review = submitter && submitter.value === 'review';
     const misc = items.find((x) => x.kind === 'misc');

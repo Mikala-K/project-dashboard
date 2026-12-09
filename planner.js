@@ -419,6 +419,7 @@ function gpLockSessions(ws) {
     changed += leftovers.length;
   }
   changed += gpSyncPartials(ws);
+  changed += gpDropFinished(ws);
   changed += gpFit(g);
   if (changed) {
     g.msg = 'Finished sessions locked into the plan. Push to update your calendar.';
@@ -462,6 +463,24 @@ function gpSyncPartials(ws) {
     gpTake(g, p.ticket_id);
     gpReflow(ws, [p.ticket_id], atKey);
     changed++;
+  }
+  return changed;
+}
+
+// Work finished on an earlier day leaves later blocks: a task checked off today no longer sits (struck through)
+// in tomorrow's block. It shows on the day it was done, in that day's block or session, or as a one-off
+function gpDropFinished(ws) {
+  const g = gpState(ws);
+  const me = state.data.user.name;
+  let changed = 0;
+  for (const b of g.blocks) {
+    if (b.session_id) continue;
+    const keep = gpIds(b).filter((id) => {
+      if (/^L-/.test(id) || gpTicket(id)) return true; // progress pieces and still-open tasks stay
+      const done = state.data.log.find((l) => l.ticket_id === id && l.source === 'Task' && l.completed_by === me);
+      return !(done && logDay(done) < b.date);
+    });
+    if (keep.length !== gpIds(b).length) { b.task_ids = keep.join(', '); changed++; }
   }
   return changed;
 }
