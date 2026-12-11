@@ -452,7 +452,7 @@ function projectCard(p) {
   const facts = [taskCounts(p.project_id), hoursText(p), p.members ? `Team: ${p.members}` : '', p.client_contacts ? `${p.client} contacts: ${p.client_contacts}` : ''].filter(Boolean);
   const isPreview = String(p.project_id).startsWith('preview');
   return el('article', { class: `project${CLOSED.includes(p.status) ? ' closed' : ''}` },
-    el('h3', {}, isPreview ? p.display_name : el('a', { href: `#project/${encodeURIComponent(p.project_id)}`, class: 'project-link' }, p.display_name)),
+    el('h3', { class: isEdu(p) ? 'edu-title' : null }, isPreview ? p.display_name : el('a', { href: `#project/${encodeURIComponent(p.project_id)}`, class: 'project-link' }, p.display_name)),
     statusPicker(p),
     el('div', { class: 'project-body' },
       p.notes ? el('p', { class: 'project-note' }, p.notes) : null,

@@ -449,11 +449,13 @@ a.link { text-decoration: none; }
 [data-type="Frozen"] { --type: #1d1f2c; }
 /* Education: soft salmon peach. Time off and an outside job: gray with forward-slash hashes */
 [data-type="Education"] { --type: #f2a68a; --edu: #f2a68a; }
-[data-type="Education planned"] { --type: #8a5f52; }
-[data-type="Education open"] { --type: #4a3a3a; }
+[data-type="Education planned"] { --type: #e8806c; }
+[data-type="Education open"] { --type: #f9cdbd; }
 [data-type="Time off"] { --type: repeating-linear-gradient(135deg, #5b5e72 0 5px, #3a3c4e 5px 10px); }
 [data-type="Outside job"] { --type: repeating-linear-gradient(135deg, #8b8fa8 0 5px, #55586d 5px 10px); }
-.week-seg[data-type="Education open"], .week-seg[data-type="Education planned"], .week-seg[data-type="Time off"] { color: var(--ink); }
+.week-seg[data-type="Time off"] { color: var(--ink); }
+.week-seg[data-type="Education open"], .week-seg[data-type="Education planned"] { color: #11121b; }
+.edu-title, .edu-title .project-link { color: #f2a68a; }
 .week-seg[data-type="Outside job"] { color: #11121b; text-shadow: 0 0 3px #c9cbd8; }
 .week-plan-line { margin: 6px 0 0; }
 .week-edu { display: block; color: #f2a68a; font-size: 12px; margin-top: 2px; }
