@@ -96,6 +96,24 @@ const clientById = (id) => state.data.clients.find((c) => c.client === id);
 const projectName = (id) => (projectOf(id) || {}).display_name || (clientById(id) ? `${clientById(id).client} (no project)` : id);
 const clientOf = (p) => state.data.clients.find((c) => c.client === (p || {}).client) || {};
 const isSecondary = (p) => clientOf(p).relationship === 'Internal';
+// Education: projects under a client with the Education relationship (WGU). Its time sits apart from work hours
+const isEdu = (p) => clientOf(p).relationship === 'Education';
+const isEduTicket = (t) => !!t && isEdu(projectOf(t.project) || {});
+const isEduLog = (l) => isEdu(projectOf(l.project) || (clientById(l.project) ? { client: l.project } : {}));
+// Work only: hides education on the Dashboard and Planning tabs, remembered in this browser
+function workOnly() {
+  if (state.workOnly === undefined) { try { state.workOnly = localStorage.getItem('pd_work_only') === 'yes'; } catch (e) { state.workOnly = false; } }
+  return state.workOnly;
+}
+const eduHidden = (t) => workOnly() && isEduTicket(t);
+function workOnlyToggle() {
+  return el('label', { class: 'switch work-only', title: 'Hide school and other education items' },
+    el('input', { type: 'checkbox', checked: workOnly() || null, onchange: (e) => {
+      state.workOnly = e.target.checked;
+      try { localStorage.setItem('pd_work_only', state.workOnly ? 'yes' : 'no'); } catch (ex) { /* ignore */ }
+      render();
+    } }), 'Work only');
+}
 const openIds = () => new Set(state.data.tickets.map((t) => t.ticket_id));
 const subtasksOf = (t) => state.data.tickets.filter((k) => k.parent_ticket === t.ticket_id);
 const isTopLevel = (t, ids = openIds()) => !t.parent_ticket || !ids.has(t.parent_ticket);
@@ -209,6 +227,7 @@ async function load(retried = false, quiet = false) {
     state.loadedAt = Date.now();
     $('gate').hidden = true;
     render();
+    autoActivate();
     alertNew(body.notifications);
     if (!quiet) status('');
   } catch (err) {
@@ -217,6 +236,21 @@ async function load(retried = false, quiet = false) {
     if (!retried) { status('Busy for a moment, trying again…'); setTimeout(() => load(true), 8000); return; }
     status('Could not load the dashboard. Wait a minute, then press Refresh.');
   }
+}
+// A project that's Ramping up with a start date turns Active on that date
+const PRE_START = ['Ramping up'];
+async function autoActivate() {
+  const today = todayIso();
+  state.activated = state.activated || new Set();
+  const due = state.data.projects.filter((p) => PRE_START.includes(p.status) && toIso(p.start_date) && toIso(p.start_date) <= today && !state.activated.has(p.project_id));
+  for (const p of due) {
+    state.activated.add(p.project_id);
+    const was = p.status;
+    p.status = 'Active';
+    try { await post('project', { project_id: p.project_id, status: 'Active' }); status(`${p.display_name} started today, so it's Active now`); setTimeout(() => status(''), 2500); }
+    catch (ex) { p.status = was; console.error(ex); }
+  }
+  if (due.length) render();
 }
 function showGate(msg) {
   $('gate').hidden = false;
@@ -320,7 +354,7 @@ function taskRow(t, opts = {}) {
 
 // Top 5 normally; top 10 when Up next is widened or "Show top 10" is open
 function renderNext() {
-  const all = upNext();
+  const all = upNext().filter((t) => !eduHidden(t));
   const wide = layoutMode(route().view) === 'next';
   const count = wide || state.nextMore ? 10 : UP_NEXT_COUNT;
   const items = all.slice(0, count);
@@ -340,7 +374,7 @@ function renderChips() {
     class: 'chip', type: 'button', 'aria-pressed': String(state.client === value),
     onclick: () => { state.client = value; render(); },
   }, label);
-  $('client-chips').replaceChildren(make('all', 'All clients'), ...d.clients.map((c) => make(c.client, c.client)));
+  $('client-chips').replaceChildren(make('all', 'All clients'), ...d.clients.filter((c) => !(workOnly() && c.relationship === 'Education')).map((c) => make(c.client, c.client)), workOnlyToggle());
 }
 
 // Pinned projects sit at the top of the list, whatever their status
@@ -378,6 +412,7 @@ function renderProjects() {
   }
   const projects = sortProjects(d.projects
     .filter((p) => state.client === 'all' || p.client === state.client)
+    .filter((p) => !(workOnly() && isEdu(p)))
     .filter((p) => state.showClosed || !CLOSED.includes(p.status)));
   if (!projects.length) wrap.append(el('p', { class: 'meter-empty' }, 'No open projects here. Tick "Show done and canceled" to see the rest.'));
   for (const p of projects) wrap.append(projectCard(p));
@@ -1926,21 +1961,37 @@ const myWindows = () => (hoursPlan(state.data.user.name) || {}).windows || DEFAU
 function weekSettings(ws, person = state.data.user.name) {
   const plan = hoursPlan(person);
   const row = (state.data.weeks || []).find((w) => (String(w.week_start).slice(0, 10) === ws || toIso(String(w.week_start)) === ws) && (w.person || '') === person);
-  if (!plan) return { setUp: false, noCap: true, capacity: 0, frozen: 0, notes: row ? row.notes : '' };
-  const cap = plan.target; // one weekly target, set in Preferences
-  return { setUp: true, noCap: plan.noCap, capacity: cap, frozen: 0, notes: row ? row.notes : '', plan };
+  if (!plan) return { setUp: false, noCap: true, capacity: 0, frozen: 0, education: 0, external: 0, externalLabel: '', off: null, notes: row ? row.notes : '' };
+  const wp = weekPlan(plan, ws);
+  // capacity: work hours for the week. frozen: time off that week, taken out of the work hours
+  return { setUp: true, noCap: plan.noCap, capacity: wp.work, frozen: Math.min(wp.work, wp.off ? wp.off.hours : 0),
+    education: wp.education, external: wp.external, externalLabel: wp.externalLabel, off: wp.off, notes: row ? row.notes : '', plan };
+}
+// Hours by period: each period runs from its start week until the next one starts. Weeks before the first
+// period (or with none set up) use the weekly target with no education or outside job
+function weekPlan(plan, ws) {
+  const periods = (Array.isArray(plan.raw.periods) ? plan.raw.periods : []).filter((x) => toIso(x.from))
+    .map((x) => ({ ...x, _ws: mondayOf(toIso(x.from)) })).sort((a, b) => a._ws.localeCompare(b._ws));
+  const cur = periods.filter((x) => x._ws <= ws).pop();
+  const offRaw = (plan.raw.time_off || {})[ws];
+  const off = offRaw && Number(offRaw.hours) > 0 ? { hours: Number(offRaw.hours), paid: !!offRaw.paid, note: offRaw.note || '' } : null;
+  if (!cur) return { work: plan.target, education: 0, external: 0, externalLabel: '', off };
+  const n = (v, d) => (v === '' || v === undefined || v === null || Number.isNaN(Number(v)) ? d : Number(v));
+  return { work: n(cur.work, plan.target), education: n(cur.education, 0), external: n(cur.external, 0), externalLabel: cur.external_label || 'Outside job', off };
 }
 
 function weekData(ws, person = state.data.user.name) {
   const we = addDays(ws, 7);
   const me = person;
   const entries = state.data.log.filter((l) => l.completed_by === me && logDay(l) >= ws && logDay(l) < we)
-    .map((l) => ({ ...l, _type: typeOf(l), _hours: Number(l.actual_hours) || 0, _day: logDay(l) }));
-  const byType = Object.fromEntries(TIME_TYPES.map((t) => [t, 0]));
+    .map((l) => ({ ...l, _type: isEduLog(l) ? 'Education' : typeOf(l), _hours: Number(l.actual_hours) || 0, _day: logDay(l) }));
+  const byType = Object.fromEntries([...TIME_TYPES, 'Education'].map((t) => [t, 0]));
   for (const e of entries) byType[e._type] = round2((byType[e._type] || 0) + e._hours);
-  const total = round2(entries.reduce((t, e) => t + e._hours, 0));
+  // total is work time only; education has its own hours
+  const edu = byType.Education;
+  const total = round2(entries.reduce((t, e) => t + e._hours, 0) - edu);
   const sessions = sessionsOf(person).filter((s) => s.date >= ws && s.date < we && s.status !== 'Open' && s.status !== 'Paused');
-  return { entries, byType, total, sessions };
+  return { entries, byType, total, edu, sessions };
 }
 
 function copyButton(getText, label = 'Copy list') {
@@ -1974,12 +2025,32 @@ function renderHours() {
   const plannedAhead = self && typeof gpPlannedOpen === 'function' ? gpPlannedOpen(ws) : 0;
   const planGray = capped ? round2(Math.min(Math.max(0, left), plannedAhead)) : 0;
   const unplanned = capped ? round2(Math.max(0, left - planGray)) : 0;
-  const segs = [...TIME_TYPES.map((t) => [t, w.byType[t]]), ...(capped ? [['Planned', planGray], ['Not planned', unplanned]] : [])].filter(([, h]) => h > 0);
-  const barTotal = capped ? (Math.max(set.capacity, w.total) || 1) : (w.total || 1);
-  const bar = el('div', { class: 'week-bar', role: 'img', 'aria-label': `${w.total} of ${available} hours logged` },
-    segs.map(([t, h]) => el('button', { type: 'button', class: 'week-seg', 'data-type': t, style: `flex: ${h} 1 0`, title: `${t}: ${h} h. Click to see what's in it`,
-      onclick: () => openTypeBreakdown(t, ws, person) },
-      (h / barTotal) > 0.07 ? el('span', {}, `${round2(h)}`) : null)));
+  // After work: time off (hashed, inside the work hours), then education (peach), then an outside job (hashed, tacked on)
+  const showEdu = !workOnly() && (set.education > 0 || w.edu > 0);
+  const eduPlanned = showEdu && self && typeof gpPlannedOpen === 'function' ? gpPlannedOpen(ws, 'edu') : 0;
+  const eduLeft = round2(Math.max(0, set.education - w.edu));
+  const eduPlan = round2(Math.min(eduLeft, eduPlanned));
+  const segs = [...TIME_TYPES.map((t) => [t, w.byType[t]]), ...(capped ? [['Planned', planGray], ['Not planned', unplanned]] : []),
+    ['Time off', capped ? set.frozen : 0],
+    ...(showEdu ? [['Education', w.edu], ['Education planned', eduPlan], ['Education open', round2(eduLeft - eduPlan)]] : []),
+    ['Outside job', set.external]].filter(([, h]) => h > 0);
+  const STATIC_SEGS = ['Time off', 'Education planned', 'Education open', 'Outside job'];
+  const segTitle = (t, h) => ({
+    'Time off': `Time off: ${h} h${set.off && set.off.paid ? ', paid' : ', unpaid'}${set.off && set.off.note ? `. ${set.off.note}` : ''}`,
+    'Education planned': `Education: ${h} h planned in the game plan`, 'Education open': `Education: ${h} h not planned yet`,
+    'Outside job': `${set.externalLabel}: ${h} h, outside this dashboard`,
+  }[t] || `${t}: ${h} h. Click to see what's in it`);
+  const barTotal = segs.reduce((t, [, h]) => t + h, 0) || 1;
+  const bar = el('div', { class: 'week-bar', role: 'img', 'aria-label': `${w.total} of ${available} work hours logged` },
+    segs.map(([t, h]) => el(STATIC_SEGS.includes(t) ? 'div' : 'button', { ...(STATIC_SEGS.includes(t) ? {} : { type: 'button', onclick: () => openTypeBreakdown(t, ws, person) }),
+      class: 'week-seg', 'data-type': t, style: `flex: ${h} 1 0`, title: segTitle(t, h) },
+      (h / barTotal) > 0.07 ? el('span', {}, t === 'Outside job' ? `${set.externalLabel} ${round2(h)}` : `${round2(h)}`) : null)));
+  // One line under the bar with the week's hour plan
+  const planLine = set.setUp ? el('p', { class: 'field-hint week-plan-line' }, [
+    capped ? `Work ${set.capacity} h${set.frozen ? ` (${set.frozen} h off${set.off && set.off.paid ? ', paid' : ''})` : ''}` : 'Work, no cap',
+    showEdu ? `education ${set.education} h (${w.edu} logged)` : '',
+    set.external ? `${set.externalLabel} ${set.external} h` : '',
+  ].filter(Boolean).join(', ') + (set.external || (showEdu && set.education) ? `. ${round2((capped ? set.capacity : w.total) + (showEdu ? set.education : 0) + set.external)} h in all` : '')) : null;
 
   // Framework rows come from the person's plan (same three buckets); no-cap plans compare shares of logged time
   const planFw = set.plan ? set.plan.frameworkPct : [];
@@ -2027,7 +2098,7 @@ function renderHours() {
   }));
 
   // By project
-  const projIds = [...new Set(w.entries.map((e) => e.project))];
+  const projIds = [...new Set(w.entries.filter((e) => !(workOnly() && e._type === 'Education')).map((e) => e.project))];
   const projRows = sortProjects(projIds.map((id) => projectOf(id) || { project_id: id, display_name: id || 'No project', status: '' })).map((p) => {
     const mine = w.entries.filter((e) => e.project === p.project_id);
     const h = round2(mine.reduce((t, e) => t + e._hours, 0));
@@ -2112,6 +2183,7 @@ function renderHours() {
     el('div', { class: 'projects-head' },
       el('h2', { id: 'hours-title' }, 'Planning'),
       picker,
+      workOnlyToggle(),
       el('div', { class: 'week-nav' },
         el('button', { type: 'button', class: 'secondary nav-btn', 'aria-label': 'Previous week', onclick: () => { state.week = addDays(ws, -7); render(); } }, '‹'),
         el('strong', {}, `Week of ${shortDate(ws)} to ${shortDate(addDays(ws, 6))}`),
@@ -2123,8 +2195,10 @@ function renderHours() {
         self ? el('button', { type: 'button', class: 'link', onclick: () => openHoursSetup() }, 'Preferences') : null),
       set.notes ? el('p', { class: 'field-hint' }, set.notes) : null,
       w.total || capped ? bar : null,
-      el('div', { class: 'legend' }, [...TIME_TYPES, ...(capped ? ['Planned', 'Not planned'] : [])].map((t) =>
-        el('button', { type: 'button', class: 'legend-item', 'data-type': t, onclick: () => openTypeBreakdown(t, ws, person) }, t))),
+      planLine,
+      el('div', { class: 'legend' }, [...TIME_TYPES, ...(capped ? ['Planned', 'Not planned'] : []), ...(showEdu ? ['Education'] : [])].map((t) =>
+        el('button', { type: 'button', class: 'legend-item', 'data-type': t, onclick: () => openTypeBreakdown(t, ws, person) }, t)),
+        ...segs.filter(([t]) => STATIC_SEGS.includes(t) && t !== 'Education planned').map(([t]) => el('span', { class: 'legend-item static', 'data-type': t }, t === 'Outside job' ? set.externalLabel : t === 'Education open' ? 'Education to plan' : t))),
       dayRow,
       noTimeNote),
     set.setUp ? el('div', { class: 'panel' },
@@ -2256,12 +2330,54 @@ function openHoursSetup() {
       same.we ? null : card('Saturday', [6]));
   };
   drawWins();
+  // Hours by period: work, education and an outside job, each period running until the next one starts
+  const periods = (Array.isArray(raw.periods) ? raw.periods : []).map((x) => ({ ...x }));
+  const perBox = el('div', { class: 'pref-periods' });
+  const num = (val, fn, label) => el('input', { type: 'number', min: 0, step: 0.5, value: val ?? '', 'aria-label': label, oninput: (e) => fn(e.target.value === '' ? '' : Number(e.target.value)) });
+  const drawPeriods = () => {
+    periods.sort((a, b) => String(a.from).localeCompare(String(b.from)));
+    perBox.replaceChildren(
+      ...periods.map((x, i) => el('div', { class: 'pref-period' },
+        field('Starting', el('input', { type: 'date', value: x.from || '', onchange: (e) => { x.from = e.target.value; drawPeriods(); } })),
+        field('Work h', num(x.work, (v) => { x.work = v; }, 'Work hours')),
+        field('Education h', num(x.education, (v) => { x.education = v; }, 'Education hours')),
+        field('Outside job h', num(x.external, (v) => { x.external = v; }, 'Outside job hours')),
+        field('Outside job name', el('input', { value: x.external_label || '', placeholder: 'Outside job', oninput: (e) => { x.external_label = e.target.value; } })),
+        el('button', { type: 'button', class: 'link', 'aria-label': 'Remove this period', onclick: () => { periods.splice(i, 1); drawPeriods(); } }, 'Remove'))),
+      el('button', { type: 'button', class: 'link', onclick: () => {
+        const last = periods[periods.length - 1] || {};
+        periods.push({ from: addDays(mondayOf(todayIso()), 7), work: last.work ?? (Number(targetIn.value) || 40), education: last.education ?? 0, external: 0, external_label: last.external_label || '' });
+        drawPeriods();
+      } }, '+ Add a period'));
+  };
+  drawPeriods();
+  // Time off: per week, hours and paid or unpaid. It shows hashed gray inside that week's work hours
+  const offs = Object.entries(raw.time_off || {}).map(([ws, x]) => ({ week: ws, hours: x.hours, paid: !!x.paid, note: x.note || '' }));
+  const offBox = el('div', { class: 'pref-periods' });
+  const drawOffs = () => {
+    offs.sort((a, b) => String(a.week).localeCompare(String(b.week)));
+    offBox.replaceChildren(
+      ...offs.map((x, i) => el('div', { class: 'pref-period' },
+        field('Week of', el('input', { type: 'date', value: x.week || '', onchange: (e) => { x.week = e.target.value ? mondayOf(e.target.value) : ''; drawOffs(); } })),
+        field('Hours off', num(x.hours, (v) => { x.hours = v; }, 'Hours off')),
+        el('label', { class: 'switch' }, el('input', { type: 'checkbox', checked: x.paid || null, onchange: (e) => { x.paid = e.target.checked; } }), 'Paid'),
+        field('Note', el('input', { value: x.note, placeholder: 'Holiday, appointment…', oninput: (e) => { x.note = e.target.value; } })),
+        el('button', { type: 'button', class: 'link', 'aria-label': 'Remove this time off', onclick: () => { offs.splice(i, 1); drawOffs(); } }, 'Remove'))),
+      el('button', { type: 'button', class: 'link', onclick: () => { offs.push({ week: mondayOf(todayIso()), hours: 8, paid: false, note: '' }); drawOffs(); } }, '+ Add time off'));
+  };
+  drawOffs();
   showDialog('Preferences', [
     el('p', { class: 'form-sub' }, 'Your own settings. Hours still come from the Log.'),
     el('h3', { class: 'end-title' }, 'Weekly hours'),
     el('div', { class: 'row' },
       field('Weekly target hours', targetIn),
       el('label', { class: 'switch' }, el('input', { type: 'checkbox', name: 'no_cap', checked: plan.noCap || null }), 'No weekly cap, just track what I log')),
+    el('h3', { class: 'end-title' }, 'Hours by period'),
+    el('p', { class: 'field-hint' }, 'Set work, education and outside job hours that change over time. Each period starts the week of its date and runs until the next one. Weeks before the first period use the weekly target. Education shows in peach; an outside job shows hashed gray at the end of the week bar'),
+    perBox,
+    el('h3', { class: 'end-title' }, 'Time off'),
+    el('p', { class: 'field-hint' }, 'Hours off in a given week, paid or unpaid. They come out of that week\'s work hours and show hashed gray in the bar'),
+    offBox,
     el('h3', { class: 'end-title' }, 'Framework'),
     el('p', { class: 'field-hint' }, 'Percent of your weekly hours for each kind of work. The hours follow your target'),
     ...fwRows,
@@ -2276,6 +2392,8 @@ function openHoursSetup() {
       ...(plan.raw || {}), no_cap: v.no_cap === 'on', same_weekdays: same.wd, same_weekends: same.we,
       framework_pct: FRAMEWORK.map(([label]) => [label, Number(v[`min_${label}`]) || 0, Number(v[`max_${label}`]) || 0]),
       windows,
+      periods: periods.filter((x) => x.from).map((x) => ({ from: x.from, work: x.work, education: x.education || 0, external: x.external || 0, external_label: x.external_label || '' })),
+      time_off: Object.fromEntries(offs.filter((x) => x.week && Number(x.hours) > 0).map((x) => [x.week, { hours: Number(x.hours), paid: !!x.paid, ...(x.note ? { note: x.note } : {}) }])),
     };
     delete hours_plan.frozen; delete hours_plan.frozen_until; delete hours_plan.framework;
     await post('session', { action: 'hours_setup', hours_target: v.hours_target, hours_plan });
@@ -2322,7 +2440,8 @@ function renderWeekStrip(view) {
   const w = weekData(ws);
   const live = liveSession();
   const sessHours = round2(w.sessions.reduce((t, s) => t + (Number(s.hours) || 0), 0) + (live ? sessionMinutes(live) / 60 : 0));
-  const worked = round2(Math.max(w.total, sessHours));
+  const worked = round2(Math.max(w.total, sessHours - w.edu));
+  const showEdu = !workOnly() && (set.education > 0 || w.edu > 0);
   // No on-pace marker for now: it comes back once the game planner knows the week's planned blocks
   const pct = available ? Math.min(100, (worked / available) * 100) : (worked ? 100 : 0);
   box.replaceChildren(el('a', { class: 'week-card', href: '#hours', style: 'text-decoration: none; color: inherit' },
@@ -2333,7 +2452,8 @@ function renderWeekStrip(view) {
         el('div', { class: 'pace-segs', style: `width: calc(${pct}% - 6px)` },
           [...TIME_TYPES.map((t) => [t, w.byType[t] || 0]), ['Session', round2(Math.max(0, worked - w.total))]].filter(([, x]) => x > 0)
             .map(([t, x]) => el('div', { class: 'pace-seg', 'data-type': t, style: `flex: ${x} 1 0`, title: `${t}: ${round2(x)} h` }))))),
-    el('div', { class: 'week-num' }, `${worked}`, el('small', {}, available ? `of ${available} h` : 'h logged'))));
+    el('div', { class: 'week-num' }, `${worked}`, el('small', {}, available ? `of ${available} h` : 'h logged'),
+      showEdu ? el('small', { class: 'week-edu' }, `Education ${w.edu} of ${set.education} h`) : null)));
 }
 
 function sessionList(list) {

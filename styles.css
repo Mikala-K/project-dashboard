@@ -447,6 +447,25 @@ a.link { text-decoration: none; }
 [data-type="Planned"] { --type: #3e4159; }
 [data-type="Not planned"] { --type: #8b8fa8; }
 [data-type="Frozen"] { --type: #1d1f2c; }
+/* Education: soft salmon peach. Time off and an outside job: gray with forward-slash hashes */
+[data-type="Education"] { --type: #f2a68a; --edu: #f2a68a; }
+[data-type="Education planned"] { --type: #8a5f52; }
+[data-type="Education open"] { --type: #4a3a3a; }
+[data-type="Time off"] { --type: repeating-linear-gradient(135deg, #5b5e72 0 5px, #3a3c4e 5px 10px); }
+[data-type="Outside job"] { --type: repeating-linear-gradient(135deg, #8b8fa8 0 5px, #55586d 5px 10px); }
+.week-seg[data-type="Education open"], .week-seg[data-type="Education planned"], .week-seg[data-type="Time off"] { color: var(--ink); }
+.week-seg[data-type="Outside job"] { color: #11121b; text-shadow: 0 0 3px #c9cbd8; }
+.week-plan-line { margin: 6px 0 0; }
+.week-edu { display: block; color: #f2a68a; font-size: 12px; margin-top: 2px; }
+.gp-block.edu { border-left: 3px solid #f2a68a; background: rgba(242, 166, 138, 0.08); }
+.gp-chip.edu { box-shadow: inset 3px 0 0 #f2a68a; }
+.work-only { margin-left: auto; font-size: 13px; color: var(--ink-soft); white-space: nowrap; }
+#client-chips .work-only { margin-left: 12px; align-self: center; }
+.pref-periods { display: grid; gap: 8px; }
+.pref-period { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 12px; padding: 8px 10px; background: var(--field); border-radius: 6px; }
+.pref-period .field { min-width: 0; }
+.pref-period input[type="number"] { width: 80px; }
+.pref-period input[type="date"] { width: 150px; }
 .week-seg { background: var(--type); }
 .week-seg[data-type="Left"], .week-seg[data-type="Planned"] { color: var(--ink-soft); }
 .week-seg[data-type="Frozen"] { color: var(--ink-soft); background: repeating-linear-gradient(135deg, #1d1f2c 0 6px, #262838 6px 12px); }

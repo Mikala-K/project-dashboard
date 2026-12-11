@@ -243,13 +243,20 @@ function gpPlannedAhead(ws) {
 }
 // Scheduled hours that aren't in the Log yet: every block not locked in as a session (past ones too, until
 // they're logged) plus meetings that haven't happened (finished meetings are already in the Log)
-function gpPlannedOpen(ws) {
+// Education blocks: every task in the block belongs to an education project (WGU)
+function gpBlockEdu(b) {
+  const items = gpIds(b).map((id) => gpTicket(id) || state.data.log.find((l) => l.log_id === id || l.ticket_id === id)).filter(Boolean);
+  return items.length > 0 && items.every((x) => isEdu(projectOf(x.project) || {}));
+}
+// kind 'edu' counts education blocks only; otherwise work blocks and meetings
+function gpPlannedOpen(ws, kind) {
   const g = (state.gp || {})[ws];
   if (!g || !g.loaded) return 0;
   const today = todayIso();
   const d = new Date();
   const now = d.getHours() * 60 + d.getMinutes();
-  const blocks = g.blocks.filter((b) => !b.session_id).reduce((t, b) => t + gpLen(b), 0);
+  if (kind === 'edu') return round2(g.blocks.filter((b) => !b.session_id && gpBlockEdu(b)).reduce((t, b) => t + gpLen(b), 0));
+  const blocks = g.blocks.filter((b) => !b.session_id && !gpBlockEdu(b)).reduce((t, b) => t + gpLen(b), 0);
   const meets = g.busy.filter((x) => gpIsMeeting(x) && (x.date > today || (x.date === today && gpMin(x.end) > now)))
     .reduce((t, x) => t + (gpMin(x.end) - gpMin(x.start)) / 60, 0);
   return round2(blocks + meets);
@@ -267,7 +274,7 @@ function gpDayMeetHours(ws, day) {
 function gpDayScheduled(ws, day) {
   const g = (state.gp || {})[ws];
   if (!g || !g.loaded) return null;
-  return round2(g.blocks.filter((b) => b.date === day).reduce((s, b) => s + gpLen(b), 0)
+  return round2(g.blocks.filter((b) => b.date === day && !(workOnly() && gpBlockEdu(b))).reduce((s, b) => s + gpLen(b), 0)
     + gpDayMeetHours(ws, day)
     + gpLooseOn(ws, day).reduce((s, l) => s + (Number(l.actual_hours) || 0), 0));
 }
@@ -320,7 +327,7 @@ function gpPlannedByType(ws) {
   const out = {};
   if (!g) return out;
   const today = todayIso();
-  g.blocks.filter((b) => b.date >= today && !b.session_id).forEach((b) => gpIds(b).map(gpTicket).filter(Boolean).forEach((t) => {
+  g.blocks.filter((b) => b.date >= today && !b.session_id).forEach((b) => gpIds(b).map(gpTicket).filter((t) => t && !isEduTicket(t)).forEach((t) => {
     const type = t.time_type || (projectOf(t.project) || {}).time_type || 'Billable';
     out[type] = round2((out[type] || 0) + gpEst(t));
   }));
@@ -506,7 +513,7 @@ function gpGenerate(ws) {
   const g = gpState(ws);
   const today = todayIso();
   const set = weekSettings(ws);
-  const target = set.setUp && !set.noCap ? set.capacity : 25;
+  const target = set.setUp && !set.noCap ? Math.max(0, set.capacity - set.frozen) : 25;
   // Regenerating only replaces blocks that haven't started yet: past days, earlier today, the block you're in
   // right now and finished sessions all stay. Time already logged counts toward the target
   const nowExact = (() => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); })();
@@ -516,22 +523,46 @@ function gpGenerate(ws) {
   const logged = ws <= today ? weekData(ws).total : 0;
   const meetings = gpMeetHours(g, today); // meetings still ahead count toward the week
   let left = Math.max(0, target - logged - meetings) * 60;
-  const segs = [];
-  for (let i = 0; i < 7; i++) {
-    const day = addDays(ws, i);
-    const win = gpMain(day);
-    if (day < today || !win) continue;
-    gpFreeIn(day, win, g).filter(([s, e]) => e - s >= 45).forEach(([s, e]) => segs.push({ day, s, e, order: win[2] }));
+  // Open time in the windows, in fill order, around whatever is already placed
+  const openSegs = () => {
+    const out = [];
+    for (let i = 0; i < 7; i++) {
+      const day = addDays(ws, i);
+      const win = gpMain(day);
+      if (day < today || !win) continue;
+      gpFreeIn(day, win, g).filter(([s, e]) => e - s >= 45).forEach(([s, e]) => out.push({ day, s, e, order: win[2] }));
+    }
+    return out.sort((a, b) => a.order - b.order || a.day.localeCompare(b.day) || a.s - b.s);
+  };
+  const carve = (mins, list) => {
+    const made = [];
+    for (const seg of list) {
+      if (mins < 30) break;
+      const len = Math.min(seg.e - seg.s, Math.floor(mins / 30) * 30);
+      if (len < 45) continue;
+      made.push({ date: seg.day, start: gpHM(seg.s), end: gpHM(seg.s + len), task_ids: '', status: 'planned', _order: seg.order });
+      mins -= len;
+    }
+    return made;
+  };
+  // Education goes in first so school time isn't squeezed out by work; it only takes education tasks
+  const eduTasks = gpCandidates().filter((t) => isEduTicket(t) && !keep.some((b) => gpIds(b).includes(t.ticket_id))).sort(gpRank);
+  const eduKept = keep.filter((b) => !b.session_id && gpBlockEdu(b)).reduce((t, b) => t + gpLen(b), 0);
+  const eduLeft = set.setUp && eduTasks.length ? Math.max(0, (set.education || 0) - (ws <= today ? weekData(ws).edu : 0) - eduKept) * 60 : 0;
+  const eduBlocks = carve(eduLeft, openSegs());
+  const eduRoom = eduBlocks.map((b) => gpLen(b));
+  for (const t of eduTasks) {
+    const est = gpEst(t);
+    let i = eduRoom.findIndex((r) => r >= est - 0.001);
+    if (i < 0) i = eduRoom.findIndex((r) => r > 0); // a big class still starts in the first education block with room
+    if (i < 0) break;
+    gpInsert(eduBlocks[i], t.ticket_id);
+    eduRoom[i] = round2(eduRoom[i] - est);
   }
-  segs.sort((a, b) => a.order - b.order || a.day.localeCompare(b.day) || a.s - b.s);
-  const blocks = [];
-  for (const seg of segs) {
-    if (left < 30) break;
-    const len = Math.min(seg.e - seg.s, Math.floor(left / 30) * 30);
-    if (len < 45) continue;
-    blocks.push({ date: seg.day, start: gpHM(seg.s), end: gpHM(seg.s + len), task_ids: '', status: 'planned', _order: seg.order });
-    left -= len;
-  }
+  const eduUsed = eduBlocks.filter((b) => gpIds(b).length);
+  g.blocks = [...keep, ...eduUsed];
+  const blocks = carve(left, openSegs());
+  g.blocks = keep;
   blocks.sort((a, b) => gpKey(a).localeCompare(gpKey(b)));
 
   // Fill: highest priority first, into fill-first blocks before the others, earliest first, before the due date when possible
@@ -539,7 +570,7 @@ function gpGenerate(ws) {
   const room = blocks.map((b) => gpLen(b));
   const placed = new Set(keep.flatMap(gpIds));
   const leftOver = [];
-  for (const t of gpCandidates().filter((x) => !placed.has(x.ticket_id)).sort(gpRank)) {
+  for (const t of gpCandidates().filter((x) => !placed.has(x.ticket_id) && !isEduTicket(x)).sort(gpRank)) {
     const due = toIso(t.due_date);
     if (repeatState(t) && (!due || due >= addDays(ws, 7))) continue; // repeating tasks only in the week they're due
     const est = gpEst(t);
@@ -551,7 +582,7 @@ function gpGenerate(ws) {
     room[i] = round2(room[i] - est);
   }
   // Flexible days: High and Medium work that didn't fit can stretch those blocks by up to an hour on each side
-  const all = [...keep, ...blocks];
+  const all = [...keep, ...eduUsed, ...blocks];
   for (const t of leftOver.filter((x) => gpPri(x) <= 1)) {
     const est = gpEst(t);
     for (const i of byOrder) {
@@ -571,9 +602,10 @@ function gpGenerate(ws) {
       break;
     }
   }
-  blocks.forEach((b) => delete b._order);
-  g.blocks = all;
-  g.msg = `Planned ${round2(blocks.reduce((s, b) => s + gpLen(b), 0))} h of work blocks${meetings ? ` plus ${meetings} h of meetings` : ''} toward ${round2(Math.max(0, target - logged))} h. Drag tasks and blocks around, then push.`;
+  [...blocks, ...eduUsed].forEach((b) => delete b._order);
+  g.blocks = all.sort((a, b) => gpKey(a).localeCompare(gpKey(b)));
+  const eduH = round2(eduUsed.reduce((s, b) => s + gpLen(b), 0));
+  g.msg = `Planned ${round2(blocks.reduce((s, b) => s + gpLen(b), 0))} h of work blocks${meetings ? ` plus ${meetings} h of meetings` : ''} toward ${round2(Math.max(0, target - logged))} h${eduH ? `, and ${eduH} h of education` : ''}. Drag tasks and blocks around, then push.`;
   gpChanged(ws);
 }
 
@@ -678,7 +710,7 @@ function gpDropOnSlot(ws, payload, day, startMin) {
 function gpChip(ws, t, from) {
   const g = gpState(ws);
   const est = gpEst(t);
-  const chip = el('div', { class: `gp-chip${g.sel === t.ticket_id ? ' selected' : ''}`, draggable: 'true', 'data-pri': effPriority(t),
+  const chip = el('div', { class: `gp-chip${isEduTicket(t) ? ' edu' : ''}${g.sel === t.ticket_id ? ' selected' : ''}`, draggable: 'true', 'data-pri': effPriority(t),
     title: 'Drag to a block or an open slot, or tap to pick it up' },
     el('button', { type: 'button', class: 'gp-chip-main', onclick: () => { g.sel = g.sel === t.ticket_id ? null : t.ticket_id; gpRerender(ws); } },
       gpContinued(t) ? el('span', { class: 'gp-cont', title: `${fmtMins(gpContinued(t).logged * 60)} logged so far, ${fmtMins(gpContinued(t).remaining * 60)} still needed` }, 'Continued ') : null,
@@ -886,7 +918,8 @@ function gamePlanPanel(ws) {
   const meetHours = wk.meetings;
   const planned = wk.total;
   const set = weekSettings(ws);
-  const target = set.setUp && !set.noCap ? set.capacity : null;
+  const target = set.setUp && !set.noCap ? round2(set.capacity - set.frozen) : null;
+  const eduTarget = set.setUp && !workOnly() ? set.education : 0;
   const placed = new Set(g.blocks.flatMap(gpIds));
   const lockedSessions = new Set(g.blocks.map((b) => b.session_id).filter(Boolean));
   const sessions = mySessions().filter((s) => s.date >= ws && s.date < addDays(ws, 7) && s.start && !lockedSessions.has(s.session_id));
@@ -917,6 +950,8 @@ function gamePlanPanel(ws) {
     }
     g.blocks.forEach((b, i) => {
       if (b.date !== day) return;
+      const edu = gpBlockEdu(b);
+      if (edu && workOnly()) return;
       if (b.session_id) {
         items.push({ at: b.start, node: el('div', { class: 'gp-block done' },
           el('span', { class: 'gp-time' }, `${clock(b.start)} to ${clock(b.end)}`, el('span', {}, `Done, ${fmtMins(gpLen(b) * 60)}`)),
@@ -930,7 +965,7 @@ function gamePlanPanel(ws) {
       // Only flag hours outside the window on days that aren't marked Flexible
       const outside = !gpPast(b) && !gpInHours(b) && !(gpMain(b.date) || [])[3];
       const clash = gpClash(g, b);
-      const card = el('div', { class: `gp-block${over ? ' over' : ''}${clash ? ' clash' : ''}${b.status === 'missed' ? ' missed' : ''}`, draggable: 'true' },
+      const card = el('div', { class: `gp-block${edu ? ' edu' : ''}${over ? ' over' : ''}${clash ? ' clash' : ''}${b.status === 'missed' ? ' missed' : ''}`, draggable: 'true' },
         el('button', { type: 'button', class: 'gp-time', title: 'Drag to an open slot to move it, or click to edit', onclick: () => gpEditBlock(ws, i) }, `${clock(b.start)} to ${clock(b.end)}`,
           el('span', {}, b.status === 'missed' ? 'no session' : `${fmtMins(len * 60)}`)),
         el('div', { class: 'gp-meter' }, el('div', { style: `width: ${Math.min(100, len ? (est / len) * 100 : 0)}%` })),
@@ -969,7 +1004,7 @@ function gamePlanPanel(ws) {
 
   // Tasks not in any block: the next 5 by priority, or all of them
   // Continued tasks (progress logged, not finished) sit at the top
-  const loose = gpCandidates().filter((t) => !placed.has(t.ticket_id))
+  const loose = gpCandidates().filter((t) => !placed.has(t.ticket_id) && !eduHidden(t))
     .sort((a, b) => (gpContinued(a) ? 0 : 1) - (gpContinued(b) ? 0 : 1) || gpRank(a, b));
   const shown = g.trayAll ? loose : loose.slice(0, GP_TRAY_TOP);
   const tray = el('div', { class: 'gp-tray' },
@@ -982,7 +1017,7 @@ function gamePlanPanel(ws) {
   const pastWeek = addDays(ws, 6) < today;
   const box = el('details', { class: 'panel gp-panel', id: 'game-plan', open: open || null },
     el('summary', { class: 'projects-head' }, el('h3', {}, 'Game plan'),
-      el('span', { class: 'gp-total' }, `${planned} h planned${meetHours || wk.loose ? ` (${[meetHours ? `${meetHours} h meetings` : '', wk.loose ? `${wk.loose} h outside sessions` : ''].filter(Boolean).join(', ')})` : ''}${target !== null ? ` of ${target} h` : ''}${g.dirty ? ', not saved yet' : ''}`)),
+      el('span', { class: 'gp-total' }, `${planned} h planned${meetHours || wk.loose ? ` (${[meetHours ? `${meetHours} h meetings` : '', wk.loose ? `${wk.loose} h outside sessions` : ''].filter(Boolean).join(', ')})` : ''}${target !== null ? ` of ${target} h work` : ''}${eduTarget ? ` + ${eduTarget} h education` : ''}${g.dirty ? ', not saved yet' : ''}`)),
     el('div', { class: 'card-actions gp-actions' },
       !pastWeek ? el('button', { type: 'button', class: 'top-btn solid', disabled: g.loading || null, onclick: () => {
         if (g.blocks.some((b) => b.date >= today && !b.session_id) && !window.confirm('Replace every block that hasn\'t started yet with a fresh plan? Past blocks, the one you\'re in and finished sessions stay as they are.')) return;
