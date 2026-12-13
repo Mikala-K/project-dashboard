@@ -620,6 +620,8 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 
 /* Game plan (Hours tab) */
 .gp-total { color: var(--ink-soft); font-size: 14px; }
+.gp-total.met { color: #4fc3a1; }
+.gp-total.over { color: #f0788a; }
 .gp-actions { flex-wrap: wrap; gap: 8px; margin: 6px 0 4px; }
 .gp-actions .top-btn[disabled] { opacity: .5; cursor: default; }
 .gp-msg { margin: 4px 0 8px; }

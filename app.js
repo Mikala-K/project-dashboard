@@ -758,7 +758,11 @@ async function deleteSession(s) {
   await post('session', { action: 'session_delete', session_id: s.session_id });
   for (const [ws, g] of Object.entries(state.gp || {})) {
     const b = (g.blocks || []).find((x) => x.session_id === s.session_id);
-    if (b && typeof gpChanged === 'function') { b.session_id = ''; b.status = 'planned'; g.msg = `${s.session_id} deleted. Its block is open again; push to update your calendar.`; gpChanged(ws); }
+    if (b && typeof gpChanged === 'function') {
+      const hadEdits = g.dirty;
+      b.session_id = ''; b.status = 'planned'; g.msg = `${s.session_id} deleted. Its block is open again.`; gpChanged(ws);
+      if (!hadEdits) gpSave(ws, true);
+    }
   }
   if ($('dialog').open) $('dialog').close();
   await load();
@@ -1914,6 +1918,11 @@ function openEndSession(s, isReview = false, opts = {}) {
     });
     // The game plan follows: the linked block (or a new one) locks in as this session
     if (!isReview && typeof gpAttachSession === 'function') gpAttachSession(v.date, blk, out.session || (out.result || {}).session);
+    // Editing a saved session (from the Log or a review) moves its locked plan block too, and saves the plan
+    if (isReview && typeof gpFollowSessions === 'function') {
+      await load();
+      for (const ws of new Set([mondayOf(s.date || v.date), mondayOf(v.date)])) await gpFollowSessions(ws);
+    }
     try { await navigator.clipboard.writeText(v.timesheet_line); } catch (e) { /* clipboard blocked */ }
     status(review ? 'Saved for review later' : 'Session saved. Timesheet line copied');
     setTimeout(() => status(''), 2500);

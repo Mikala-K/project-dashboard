@@ -177,7 +177,13 @@ const gpFromServer = (b) => ({ ...b, focusCustom: !b.session_id && !!b.focus && 
 // block on that day whose times overlap one; still-open tasks from a replaced block move to the next blocks
 function gpMergeLocked(ws, serverBlocks) {
   const g = gpState(ws);
-  const locked = serverBlocks.filter((b) => b.session_id && b.status !== 'removed').map(gpFromServer);
+  // The sheet's copy of a locked block takes its session's current date and times first, so an edited session
+  // isn't pulled back to the block's old times
+  const sess = Object.fromEntries(mySessions().map((x) => [x.session_id, x]));
+  const locked = serverBlocks.filter((b) => b.session_id && b.status !== 'removed').map(gpFromServer).map((b) => {
+    const x = sess[b.session_id];
+    return x && x.start && x.end ? { ...b, date: x.date, start: String(x.start).slice(0, 5), end: String(x.end).slice(0, 5), focus: x.timesheet_line || b.focus } : b;
+  }).filter((b) => b.date >= ws && b.date < addDays(ws, 7));
   let changed = 0;
   const moving = [];
   for (const L of locked) {
@@ -204,6 +210,7 @@ async function gpLoad(ws, keepBlocks = false) {
   const g = gpState(ws);
   if (g.fetching) return;
   g.fetching = true;
+  let autoSave = false;
   g.loading = true; g.msg = 'Checking your calendars…'; gpRerender(ws);
   try {
     const out = await gpCall('week', { week_start: ws });
@@ -218,12 +225,19 @@ async function gpLoad(ws, keepBlocks = false) {
       if (Array.isArray(draft)) { g.blocks = draft; g.dirty = true; g.msg = 'Restored your unsaved changes from this browser.'; }
     }
     // Blocks already locked to sessions in the sheet always win over this browser's copy
-    if (gpMergeLocked(ws, out.blocks || [])) gpChanged(ws);
+    // Unsaved edits of her own: a restored browser copy, or edits made in this page before a refresh
+    const hadEdits = g.dirty;
+    const merged = gpMergeLocked(ws, out.blocks || []);
+    if (merged) gpChanged(ws);
     g.loaded = true;
-    gpLockSessions(ws);
+    const locked = gpLockSessions(ws);
+    // Once per page load per week, so nothing can keep pushing in a loop
+    if ((merged || locked) && !hadEdits && !g.autoSaved) { autoSave = true; g.autoSaved = true; }
   } catch (ex) { g.msg = ex.message; }
   g.loading = false; g.fetching = false;
   gpRerender(ws);
+  // Session blocks that changed since the last save go to the sheet and calendar on their own
+  if (autoSave) await gpSave(ws, true);
 }
 function gpRerender(ws) {
   // Re-render the whole tab so the framework's planned (hatched) time follows the plan
@@ -274,18 +288,33 @@ function gpDayMeetHours(ws, day) {
 function gpDayScheduled(ws, day) {
   const g = (state.gp || {})[ws];
   if (!g || !g.loaded) return null;
-  return round2(g.blocks.filter((b) => b.date === day && !(workOnly() && gpBlockEdu(b))).reduce((s, b) => s + gpLen(b), 0)
+  return round2(g.blocks.filter((b) => b.date === day && !(workOnly() && gpBlockEdu(b))).reduce((s, b) => s + gpHours(b), 0)
     + gpDayMeetHours(ws, day)
     + gpLooseOn(ws, day).reduce((s, l) => s + (Number(l.actual_hours) || 0), 0));
 }
 // The whole week against the target: every block and session, standalone entries outside a session, and meetings
+// Work and education are counted apart so the work total lines up with the weekly work target
 function gpWeekTotals(ws) {
   const days = [...Array(7)].map((_, i) => addDays(ws, i));
   const g = gpState(ws);
-  const blocks = round2(g.blocks.reduce((s, b) => s + gpLen(b), 0));
+  const logged = round2(g.blocks.filter((b) => b.session_id).reduce((s, b) => s + gpHours(b), 0));
+  const blocks = round2(g.blocks.filter((b) => !b.session_id && !gpBlockEdu(b)).reduce((s, b) => s + gpLen(b), 0));
+  const edu = round2(g.blocks.filter((b) => !b.session_id && gpBlockEdu(b)).reduce((s, b) => s + gpLen(b), 0));
   const loose = round2(days.reduce((s, d) => s + gpLooseOn(ws, d).reduce((t, l) => t + (Number(l.actual_hours) || 0), 0), 0));
   const meetings = round2(days.reduce((s, d) => s + gpDayMeetHours(ws, d), 0));
-  return { blocks, loose, meetings, total: round2(blocks + loose + meetings) };
+  return { logged, blocks, edu, loose, meetings, total: round2(logged + blocks + loose + meetings) };
+}
+// A block locked to a session counts the session's logged time, since the Log is where hours live: editing the
+// session or any of its Log entries changes the game plan's totals too. Other blocks count their length
+function gpSessionHours(sid) {
+  const rows = state.data.log.filter((l) => l.session_id === sid && !['Calendar', 'Removed'].includes(l.source));
+  if (rows.length) return round2(rows.reduce((t, l) => t + (Number(l.actual_hours) || 0), 0));
+  const s = mySessions().find((x) => x.session_id === sid);
+  return s && String(s.hours) !== '' && !isNaN(Number(s.hours)) ? Number(s.hours) : null;
+}
+function gpHours(b) {
+  const h = b.session_id ? gpSessionHours(b.session_id) : null;
+  return h === null ? gpLen(b) : h;
 }
 // Standalone Log entries (checked off outside any session, not meetings) that no plan block on that day already shows
 function gpLooseOn(ws, day) {
@@ -387,15 +416,23 @@ function gpLockSessions(ws) {
   const done = mySessions().filter((s) => s.date >= ws && s.date < addDays(ws, 7) && s.date <= today && s.start && s.end
     && (s.status === 'Done' || s.status === 'Needs review'));
   let changed = 0;
-  // A block linked to a session from another day is a bad link: free it up first
+  // A locked block always follows its session: when the session's date, times or timesheet line change (edited
+  // from the Log, a review, or another chat writing to the sheet), the block takes them on. A session moved to
+  // another week leaves this week's plan (that week picks it up), and a deleted session's block opens up again
   const byId = Object.fromEntries(mySessions().map((s) => [s.session_id, s]));
+  const allSessions = (state.data.sessions || []).length < 300; // the webhook sends the newest 300
+  const drop = [];
   for (const b of g.blocks) {
     if (!b.session_id) continue;
     const s = byId[b.session_id];
-    if (!s || s.date === b.date) continue;
-    b.session_id = ''; b.status = 'planned';
-    changed++;
+    if (!s) { if (allSessions) { b.session_id = ''; b.status = 'planned'; changed++; } continue; }
+    if (!s.start || !s.end) continue;
+    if (s.date < ws || s.date >= addDays(ws, 7)) { drop.push(b); continue; }
+    const want = { date: s.date, start: String(s.start).slice(0, 5), end: String(s.end).slice(0, 5), status: 'done',
+      focus: s.timesheet_line || b.focus || `Session ${s.session_id}` };
+    if (Object.keys(want).some((k) => b[k] !== want[k])) { Object.assign(b, want); delete b.base_end; changed++; }
   }
+  if (drop.length) { g.blocks = g.blocks.filter((b) => !drop.includes(b)); changed += drop.length; }
   // Two blocks claiming the same session: keep the first, drop the copy
   const seen = new Set();
   g.blocks = g.blocks.filter((b) => { if (!b.session_id) return true; if (seen.has(b.session_id)) { changed++; return false; } seen.add(b.session_id); return true; });
@@ -429,9 +466,18 @@ function gpLockSessions(ws) {
   changed += gpDropFinished(ws);
   changed += gpFit(g);
   if (changed) {
-    g.msg = 'Finished sessions locked into the plan. Push to update your calendar.';
+    g.msg = 'Session blocks updated to match the Log.';
     gpChanged(ws);
   }
+  return changed;
+}
+// After a session is saved or edited anywhere, bring the plan in line with it and save it to the sheet and
+// calendar right away, unless the plan has other unsaved edits (then they all go out with the next Save and push)
+async function gpFollowSessions(ws) {
+  const g = (state.gp || {})[ws];
+  if (!g || !g.loaded || g.fetching) return;
+  const hadEdits = g.dirty;
+  if (gpLockSessions(ws) && !hadEdits) await gpSave(ws, true);
 }
 
 // Progress rows (Partial) work the same wherever they came from (Split here, a session close-out, or another chat
@@ -882,8 +928,10 @@ function gpAttachSession(date, block, sess) {
   } else {
     g.blocks.push({ ...lockIn, task_ids: '' });
   }
-  g.msg = `${sess.session_id} is locked into the plan. Push to update your calendar.`;
+  const hadEdits = g.dirty;
+  g.msg = `${sess.session_id} is locked into the plan.`;
   gpChanged(ws);
+  if (!hadEdits) gpSave(ws, true);
 }
 
 const gpPayload = (g) => g.blocks.map((b) => ({ block_id: b.block_id || '', date: b.date, start: b.start, end: b.end,
@@ -917,6 +965,8 @@ function gamePlanPanel(ws) {
   const wk = gpWeekTotals(ws);
   const meetHours = wk.meetings;
   const planned = wk.total;
+  const parts = [wk.logged ? `${wk.logged} h logged` : '', wk.blocks ? `${wk.blocks} h planned` : '', meetHours ? `${meetHours} h meetings` : '',
+    wk.loose ? `${wk.loose} h outside sessions` : ''].filter(Boolean);
   const set = weekSettings(ws);
   const target = set.setUp && !set.noCap ? round2(set.capacity - set.frozen) : null;
   const eduTarget = set.setUp && !workOnly() ? set.education : 0;
@@ -953,8 +1003,11 @@ function gamePlanPanel(ws) {
       const edu = gpBlockEdu(b);
       if (edu && workOnly()) return;
       if (b.session_id) {
+        const got = gpHours(b);
+        const span = gpLen(b);
         items.push({ at: b.start, node: el('div', { class: 'gp-block done' },
-          el('span', { class: 'gp-time' }, `${clock(b.start)} to ${clock(b.end)}`, el('span', {}, `Done, ${fmtMins(gpLen(b) * 60)}`)),
+          el('span', { class: 'gp-time' }, `${clock(b.start)} to ${clock(b.end)}`, el('span', {}, `Done, ${fmtMins(got * 60)}`)),
+          Math.abs(got - span) > 0.01 ? el('p', { class: 'gp-fit warn' }, `Logged ${fmtMins(got * 60)} in the Log, the session runs ${fmtMins(span * 60)} (break or uneven Log entries). Edit ${b.session_id} in the Log to line them up`) : null,
           el('p', { class: 'gp-fit' }, b.focus || ''),
           el('a', { class: 'link gp-here', href: `#log/${b.session_id}` }, `Open ${b.session_id} in the Log`)) });
         return;
@@ -1017,7 +1070,8 @@ function gamePlanPanel(ws) {
   const pastWeek = addDays(ws, 6) < today;
   const box = el('details', { class: 'panel gp-panel', id: 'game-plan', open: open || null },
     el('summary', { class: 'projects-head' }, el('h3', {}, 'Game plan'),
-      el('span', { class: 'gp-total' }, `${planned} h planned${meetHours || wk.loose ? ` (${[meetHours ? `${meetHours} h meetings` : '', wk.loose ? `${wk.loose} h outside sessions` : ''].filter(Boolean).join(', ')})` : ''}${target !== null ? ` of ${target} h work` : ''}${eduTarget ? ` + ${eduTarget} h education` : ''}${g.dirty ? ', not saved yet' : ''}`)),
+      el('span', { class: `gp-total${target !== null && Math.abs(planned - target) < 0.01 ? ' met' : target !== null && planned > target ? ' over' : ''}` },
+        `${planned} h of ${target !== null ? `${target} h work` : 'work'}${parts.length ? ` (${parts.join(', ')})` : ''}${eduTarget || (wk.edu && !workOnly()) ? `, ${wk.edu} of ${eduTarget} h education` : ''}${g.dirty ? ', not saved yet' : ''}`)),
     el('div', { class: 'card-actions gp-actions' },
       !pastWeek ? el('button', { type: 'button', class: 'top-btn solid', disabled: g.loading || null, onclick: () => {
         if (g.blocks.some((b) => b.date >= today && !b.session_id) && !window.confirm('Replace every block that hasn\'t started yet with a fresh plan? Past blocks, the one you\'re in and finished sessions stay as they are.')) return;
