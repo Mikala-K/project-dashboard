@@ -831,7 +831,7 @@ button.stamp.seq:hover { background: rgba(76, 195, 224, 0.25); }
 .seq-track.compact .seq-arrow { font-size: 10px; }
 .seq-node.tip-left .seq-tip { left: auto; right: 0; }
 .seq-node-id { font-size: 12px; font-weight: 700; color: var(--ink-soft); }
-.seq-node-name { font-size: 12px; line-height: 1.3; overflow-wrap: anywhere; }
+.seq-node-name { font-size: 12px; line-height: 1.3; hyphens: auto; overflow-wrap: break-word; }
 .seq-node.done { opacity: 0.55; }
 .seq-node.done .seq-node-id { color: #4fc3a1; }
 .seq-node.live { border-color: var(--accent); background: rgba(29, 143, 179, 0.18); }
@@ -846,3 +846,13 @@ button.stamp.seq:hover { background: rgba(76, 195, 224, 0.25); }
 .seq-finished { margin-top: 10px; }
 .seq-finished > summary { cursor: pointer; color: var(--ink-soft); font-size: 13px; }
 tr[draggable="true"] { cursor: grab; }
+/* Sequences: steps done ahead of the live step, kickoff and close-out ends, master stamp */
+.seq-node.ahead { border-color: #e8b75a; box-shadow: 0 0 0 1px #e8b75a inset; opacity: 1; }
+.seq-node.ahead .seq-node-id { color: #e8b75a; }
+.seq-step.ahead { border-color: #e8b75a; opacity: 1; }
+.seq-step.ahead em { color: #e8b75a; }
+.seq-warn { font-size: 12px; color: #e8b75a; }
+.seq-node.end { flex: 0 0 auto; min-width: 64px; border-style: dashed; background: none; }
+.seq-node.end .seq-node-id { color: #e8b75a; text-transform: uppercase; font-size: 10px; letter-spacing: 0.04em; }
+.seq-node.end.done .seq-node-id { color: #4fc3a1; }
+.stamp.seq.master { color: #e8b75a; border-color: rgba(232, 183, 90, 0.5); }

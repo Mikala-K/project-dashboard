@@ -274,6 +274,36 @@ function gpBlockEdu(b) {
 }
 // A task only goes in a block of its own kind: education tasks in study blocks, everything else in work blocks
 const gpKindFits = (b, t) => !t || gpBlockEdu(b) === isEduTicket(t);
+// A task planned before it got subtasks gives its spot to them: its open subtasks fill the block in order (a
+// sequence step only after the step before it is planned), as far as the block has room, at least one
+function gpSwapParents(ws) {
+  const g = gpState(ws);
+  const today = todayIso();
+  let changed = 0;
+  for (const b of g.blocks) {
+    if (b.session_id || b.date < today) continue;
+    for (const pid of gpIds(b)) {
+      const p = gpTicket(pid);
+      const kids = p ? sortSubs(subtasksOf(p)).filter((k) => k.status !== 'Done' && k.status !== 'Backlog') : [];
+      if (!kids.length) continue;
+      const planned = new Set(g.blocks.flatMap(gpIds));
+      let room = gpLen(b) - gpIds(b).filter((id) => id !== pid).reduce((t, id) => t + (gpTicket(id) ? gpEst(gpTicket(id)) : 0), 0);
+      const ids = gpIds(b).filter((id) => id !== pid);
+      const took = [];
+      for (const k of kids) {
+        if (planned.has(k.ticket_id)) continue;
+        const ready = blockedIds(k).every((x) => { const t = gpTicket(x); return !t || t.status === 'Done' || planned.has(x) || took.includes(x); });
+        if (!ready) break;
+        const est = gpEst(k);
+        if (took.length && est > room + 0.001) break;
+        took.push(k.ticket_id); room -= est;
+      }
+      b.task_ids = [...ids, ...took].join(', ');
+      changed++;
+    }
+  }
+  return changed;
+}
 // Study and work never share a block. A block holding both splits in place: the study tasks get their own block at
 // its start (sized to their estimates), and the work keeps the rest of the time. If it's too short to split, the
 // smaller kind moves on to the next block of its own kind (or back to Tasks to place). Sessions and past blocks stay
@@ -476,7 +506,8 @@ function gpLockSessions(ws) {
   for (const b of g.blocks) {
     if (!b.session_id) continue;
     const s = byId[b.session_id];
-    if (!s) { if (allSessions) { b.session_id = ''; b.status = 'planned'; changed++; } continue; }
+    // A deleted session: a past block has nothing left to plan, so it goes; a block still ahead opens up again
+    if (!s) { if (allSessions) { if (b.date < todayIso()) drop.push(b); else { b.session_id = ''; b.status = 'planned'; } changed++; } continue; }
     if (!s.start || !s.end) continue;
     if (s.date < ws || s.date >= addDays(ws, 7)) { drop.push(b); continue; }
     const want = { date: s.date, start: String(s.start).slice(0, 5), end: String(s.end).slice(0, 5), status: 'done',
@@ -516,6 +547,7 @@ function gpLockSessions(ws) {
   changed += gpSyncPartials(ws);
   changed += gpDropFinished(ws);
   changed += gpSplitKinds(ws);
+  changed += gpSwapParents(ws);
   changed += gpFit(g);
   if (changed) {
     g.msg = 'Session blocks updated to match the Log.';
@@ -861,7 +893,7 @@ function gpChip(ws, t, from) {
     el('button', { type: 'button', class: 'gp-chip-main', onclick: () => { g.sel = g.sel === t.ticket_id ? null : t.ticket_id; gpRerender(ws); } },
       gpContinued(t) ? el('span', { class: 'gp-cont', title: `${fmtMins(gpContinued(t).logged * 60)} logged so far, ${fmtMins(gpContinued(t).remaining * 60)} still needed` }, 'Continued ') : null,
       el('strong', {}, t.ticket_id), ` ${t.task}`,
-      seqOf(t) ? el('span', { class: 'gp-seq', title: `${SEQ_LABEL}: ${seqOf(t).name}` }, ` 🔗${seqOf(t).steps.indexOf(t) + 1}/${seqOf(t).steps.length}`) : null,
+      seqOf(t) ? el('span', { class: 'gp-seq', title: `${SEQ_LABEL}: ${seqOf(t).name}` }, ` 🔗${seqPos(seqOf(t), t) + 1}/${seqOf(t).steps.length}`) : null,
       t.parent_ticket && gpTicket(t.parent_ticket) ? el('span', { class: 'gp-parent' }, ` (${t.parent_ticket})`) : null),
     el('button', { type: 'button', class: 'gp-est', title: 'Change the estimate', onclick: () => gpEditEst(ws, t) }, fmtMins(est * 60)),
     from !== null ? el('button', { type: 'button', class: 'gp-x', 'aria-label': `Move ${t.ticket_id} to the next block`, title: 'Move to the next block', onclick: () => gpRemoveTask(ws, t.ticket_id, from) }, '×') : null,
