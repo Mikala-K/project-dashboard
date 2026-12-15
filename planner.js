@@ -729,6 +729,20 @@ function gpGenerate(ws) {
   eduUsed.forEach((b) => gpIds(b).forEach((id) => { placedAt[id] = gpKey(b); }));
   g.blocks = [...keep, ...eduUsed];
   const blocks = carve(left, openSegs());
+  // Still short of the target: flexible windows (Settings > Availability) take the rest, earliest in the week first,
+  // around busy times and the blocks already made
+  const shortBy = left - blocks.reduce((t, b) => t + gpLen(b) * 60, 0);
+  if (shortBy >= 30) {
+    g.blocks = [...keep, ...eduUsed, ...blocks];
+    const flexSegs = [];
+    for (let i = 0; i < 7; i++) {
+      const day = addDays(ws, i);
+      const win = gpBumpWindow(day);
+      if (day < today || !win) continue;
+      gpFreeIn(day, win, g).filter(([s, e]) => e - s >= 45).forEach(([s, e]) => flexSegs.push({ day, s, e, order: 9 }));
+    }
+    blocks.push(...carve(shortBy, flexSegs));
+  }
   g.blocks = keep;
   blocks.sort((a, b) => gpKey(a).localeCompare(gpKey(b)));
 
@@ -757,7 +771,7 @@ function gpGenerate(ws) {
     for (const i of byOrder) {
       const b = blocks[i];
       const win = gpMain(b.date);
-      if (!win || !win[3]) continue;
+      if (!win || !win[3] || gpBumpWindow(b.date)) continue; // days with a flexible window use that instead
       const need = Math.ceil(Math.max(0, est - room[i]) * 2) * 30;
       const free = (s, e) => !g.busy.some((x) => x.date === b.date && gpMin(x.start) < e && gpMin(x.end) > s)
         && !all.some((x) => x !== b && x.date === b.date && gpMin(x.start) < e && gpMin(x.end) > s);
