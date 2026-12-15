@@ -812,21 +812,37 @@ button.stamp.seq:hover { background: rgba(76, 195, 224, 0.25); }
 .seq-step.live em { color: #f0788a; }
 .seq-btns { display: flex; gap: 4px; }
 .seq-btns .link { font-size: 15px; padding: 0 4px; }
-/* Sequences panel on the Tasks tab */
+/* Sequences panel on the Tasks tab: one timeline per sequence, left to right */
 .seq-panel { margin-bottom: 14px; }
 .seq-panel > summary { cursor: pointer; list-style: none; }
-.seq-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 10px; }
-.seq-card { text-align: left; display: grid; gap: 6px; padding: 12px; border-radius: var(--radius-sm); background: var(--field); border: 1px solid var(--line); border-left: 4px solid var(--accent); color: var(--ink); cursor: pointer; }
-.seq-card.study { border-left-color: #f2a68a; }
-.seq-card.study strong { color: #f2a68a; }
-.seq-card.drop { outline: 2px dashed var(--link); }
-.seq-card strong { font-family: var(--font-head); font-weight: 500; font-size: 16px; }
+.seq-panel .card-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.seq-rows { display: grid; gap: 14px; margin-top: 12px; }
+.seq-row { padding: 10px 12px 12px; border-radius: var(--radius-sm); background: var(--field); border: 1px solid var(--line); border-left: 4px solid var(--accent); }
+.seq-row.study { border-left-color: #f2a68a; }
+.seq-row-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.seq-title { background: none; border: 0; padding: 0; color: var(--ink); font-family: var(--font-head); font-size: 17px; cursor: pointer; text-align: left; }
+.seq-row.study .seq-title { color: #f2a68a; }
+.seq-title:hover { text-decoration: underline; }
 .seq-proj, .seq-count { font-size: 12px; color: var(--ink-soft); }
-.seq-next { font-size: 13px; }
-.seq-dots { display: flex; gap: 4px; flex-wrap: wrap; }
-.seq-dots span { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--line); }
-.seq-dots span.on { background: #4fc3a1; border-color: #4fc3a1; }
-.seq-dots span.live { background: var(--accent); border-color: var(--accent); }
+.seq-track { display: flex; align-items: stretch; gap: 3px; padding: 2px 2px 6px; }
+.seq-node { position: relative; flex: 1 1 0; min-width: 0; display: grid; align-content: start; gap: 3px; padding: 8px; text-align: left; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer; }
+.seq-track.compact .seq-node { padding: 8px 2px; text-align: center; }
+.seq-track.compact .seq-node-id { font-size: 11px; }
+.seq-track.compact .seq-arrow { font-size: 10px; }
+.seq-node.tip-left .seq-tip { left: auto; right: 0; }
+.seq-node-id { font-size: 12px; font-weight: 700; color: var(--ink-soft); }
+.seq-node-name { font-size: 12px; line-height: 1.3; overflow-wrap: anywhere; }
+.seq-node.done { opacity: 0.55; }
+.seq-node.done .seq-node-id { color: #4fc3a1; }
+.seq-node.live { border-color: var(--accent); background: rgba(29, 143, 179, 0.18); }
+.seq-node.live .seq-node-id { color: var(--link); }
+.seq-node.drop, .seq-end.drop { outline: 2px dashed var(--link); outline-offset: 2px; }
+.seq-arrow { align-self: center; color: var(--ink-soft); font-size: 13px; flex: 0 0 auto; }
+.seq-end { align-self: stretch; display: grid; place-items: center; flex: 0 0 34px; border: 1px dashed var(--line); border-radius: 6px; color: var(--ink-soft); font-size: 18px; }
+.seq-tip { display: none; position: absolute; z-index: 20; top: calc(100% + 6px); left: 0; width: 260px; padding: 10px; gap: 4px; border-radius: 8px; background: #22253a; border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); font-size: 12px; text-align: left; color: var(--ink); white-space: normal; }
+.seq-node:hover .seq-tip, .seq-node:focus-visible .seq-tip { display: grid; }
+.seq-tip em { color: var(--link); font-style: normal; }
+.seq-tip-desc { color: var(--ink-soft); }
 .seq-finished { margin-top: 10px; }
 .seq-finished > summary { cursor: pointer; color: var(--ink-soft); font-size: 13px; }
 tr[draggable="true"] { cursor: grab; }

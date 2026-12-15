@@ -226,6 +226,48 @@ function seqOrder(comp, byId) {
   return { steps, parent, live, project: (parent || steps[0]).project, name: parent ? parent.task : steps[0].task, finished: !live };
 }
 const seqOf = (t) => (t && t.ticket_id ? sequences().find((q) => q.steps.some((x) => x.ticket_id === t.ticket_id)) : null);
+// A sequence's name: the one you gave it (saved in your hour settings as seq_names, keyed by one of its steps),
+// else its parent task when every step shares one, else its first step
+const seqNames = () => ((hoursPlan(state.data.user.name) || {}).raw || {}).seq_names || {};
+function seqName(q) {
+  const names = seqNames();
+  const hit = q.steps.find((t) => names[t.ticket_id]);
+  return hit ? names[hit.ticket_id] : q.name;
+}
+async function seqSaveName(q, order, name) {
+  const t = (state.data.team || []).find((p) => p.name === state.data.user.name) || {};
+  let raw = {};
+  try { raw = t.hours_plan ? JSON.parse(t.hours_plan) : {}; } catch (e) { raw = {}; }
+  const names = { ...(raw.seq_names || {}) };
+  [...(q ? q.steps.map((x) => x.ticket_id) : []), ...order].forEach((id) => delete names[id]);
+  if (name && order.length) names[order[0]] = name;
+  await post('session', { action: 'hours_setup', hours_plan: { ...raw, seq_names: names } });
+}
+// Saves a sequence's order: each open step is blocked by the step before it (finished steps keep their links so
+// the sequence stays whole). Steps taken out lose their links to it, and steps just added start Low
+async function seqWrite(q, order, added = new Set()) {
+  const d = state.data;
+  const tk = (id) => d.tickets.find((t) => t.ticket_id === id);
+  const before = new Map((q ? q.steps : []).map((t) => [t.ticket_id, t]));
+  const inSeq = new Set(order);
+  const writes = [];
+  order.forEach((id, i) => {
+    const t = tk(id);
+    if (!t || t.status === 'Done') return;
+    const others = blockedIds(t).filter((x) => !before.has(x) && !inSeq.has(x));
+    const want = [...(i ? [order[i - 1]] : []), ...others].join(', ');
+    const upd = {};
+    if (want !== blockedIds(t).join(', ')) upd.blocked_by = want;
+    if (added.has(id) && t.priority !== 'Low') upd.priority = 'Low';
+    if (Object.keys(upd).length) writes.push({ ticket_id: id, ...upd });
+  });
+  for (const [id, t] of before) {
+    if (inSeq.has(id) || t.status === 'Done') continue;
+    writes.push({ ticket_id: id, blocked_by: blockedIds(t).filter((x) => !before.has(x)).join(', ') });
+  }
+  for (const w of writes) await post('ticket/update', w);
+  return writes.length;
+}
 const bySeq = (a, b) => { const q = seqOf(a); return q && q === seqOf(b) ? q.steps.indexOf(a) - q.steps.indexOf(b) : 0; };
 function effPriority(t) {
   if (t.ticket_id && waitingOn(t).length && !isWaiting(t)) return 'High';
@@ -247,7 +289,7 @@ function upNext() {
     .map((root) => {
       const step = nextStep(root);
       const mine = split(step.assignee).includes(me) || (!step.assignee && step !== root && split(root.assignee).includes(me));
-      if (!mine || seen.has(step.ticket_id) || (step.status !== 'Done' && isWaiting(step))) return null;
+      if (!mine || seen.has(step.ticket_id) || step.status === 'Blocked' || (step.status !== 'Done' && isWaiting(step))) return null;
       seen.add(step.ticket_id);
       const parent = step === root ? null : d.tickets.find((x) => x.ticket_id === step.parent_ticket);
       const eff = RANK_NAME[topRank(effPriority(step), effPriority(root))];
@@ -416,7 +458,7 @@ function taskStamps(t) {
   const pos = q ? q.steps.indexOf(q.steps.find((x) => x.ticket_id === t.ticket_id)) + 1 : 0;
   return el('span', { class: 'stamps' },
     study ? el('span', { class: 'stamp study', title: `${STUDY_LABEL} (education)` }, `📖 ${STUDY_LABEL}`) : null,
-    q ? el('button', { type: 'button', class: `stamp seq${q.live === t ? ' live' : ''}`, title: `Open the ${SEQ_LABEL.toLowerCase()}: ${q.name}`,
+    q ? el('button', { type: 'button', class: `stamp seq${q.live === t ? ' live' : ''}`, title: `Open the ${SEQ_LABEL.toLowerCase()}: ${seqName(q)}`,
       onclick: (e) => { e.stopPropagation(); openSequence(q); } }, `🔗 Step ${pos} of ${q.steps.length}`) : null);
 }
 
@@ -426,7 +468,6 @@ function taskStamps(t) {
 function openSequence(q, addId) {
   const d = state.data;
   const order = q ? q.steps.map((t) => t.ticket_id) : [];
-  const before = new Map((q ? q.steps : []).map((t) => [t.ticket_id, t]));
   const added = new Set();
   if (addId && !order.includes(addId)) { order.push(addId); added.add(addId); }
   const tk = (id) => d.tickets.find((t) => t.ticket_id === id);
@@ -454,39 +495,46 @@ function openSequence(q, addId) {
   };
   draw();
   const parent = q && q.parent;
-  showDialog(q ? `${SEQ_LABEL}: ${q.name}` : `New ${SEQ_LABEL.toLowerCase()}`, [
+  const nameIn = el('input', { name: 'seq_name', value: q && seqName(q) !== q.name ? seqName(q) : '', placeholder: q ? q.name : 'Name this sequence' });
+  showDialog(q ? `${SEQ_LABEL}: ${seqName(q)}` : `New ${SEQ_LABEL.toLowerCase()}`, [
+    field('Name', nameIn, q ? `Leave blank to use ${q.parent ? 'its parent task' : 'its first step'}` : 'Leave blank to use the first step'),
     el('p', { class: 'field-hint' }, q ? `${projectName(q.project)}${parent ? `. Closes out ${parent.ticket_id} ${parent.task} once every step is done` : ''}` : 'Add the steps in the order they need to happen'),
     el('p', { class: 'field-hint' }, 'Only the step marked ▶ shows in Up next and the game plan, as High. Steps behind it keep their own priority and show up as each one before them is checked off'),
     list,
     el('div', { class: 'row' }, pick, el('button', { type: 'button', class: 'top-btn', onclick: () => { if (pick.value) { order.push(pick.value); added.add(pick.value); draw(); } } }, 'Add')),
-  ], async () => {
+  ], async (v) => {
     if (order.length < 2 && !q) throw new Error('A sequence needs at least 2 steps');
-    const inSeq = new Set(order);
-    const writes = [];
-    // Each step is blocked by the step above it (finished steps keep their links so the sequence stays whole)
-    order.forEach((id, i) => {
-      const t = tk(id);
-      if (t.status === 'Done') return;
-      const others = blockedIds(t).filter((x) => !before.has(x) && !inSeq.has(x));
-      const want = [...(i ? [order[i - 1]] : []), ...others].join(', ');
-      const upd = {};
-      if (want !== blockedIds(t).join(', ')) upd.blocked_by = want;
-      if (added.has(id) && t.priority !== 'Low') upd.priority = 'Low'; // new steps start Low; the live step shows High on its own
-      if (Object.keys(upd).length) writes.push({ ticket_id: id, ...upd });
-    });
-    // Steps taken out lose their links to the sequence
-    for (const [id, t] of before) {
-      if (inSeq.has(id) || t.status === 'Done') continue;
-      writes.push({ ticket_id: id, blocked_by: blockedIds(t).filter((x) => !before.has(x)).join(', ') });
-    }
-    for (const w of writes) await post('ticket/update', w);
+    const n = await seqWrite(q, order, added);
+    const name = String(v.seq_name || '').trim();
+    const nameChanged = q ? name !== (seqName(q) !== q.name ? seqName(q) : '') : !!name;
+    if (nameChanged) await seqSaveName(q, order, name);
     seqMemo = { src: null, list: [] };
     await load();
-    status(writes.length ? `${SEQ_LABEL} saved` : 'No changes'); setTimeout(() => status(''), 1500);
-  }, 'Save order');
+    status(n || nameChanged ? `${SEQ_LABEL} saved` : 'No changes'); setTimeout(() => status(''), 1500);
+  }, 'Save');
 }
 
-// Tasks tab: every sequence at a glance, above the table (collapsible; remembered in this browser)
+// Tasks tab: every sequence as a timeline, left to right, one block per step with arrows between them. Long
+// sequences shrink their blocks to just the task number; hover a block for a preview, click it to open the task.
+// Drag a task row from the table (or a block from any timeline) onto a block to put it just before that block,
+// or onto the + at the end to add it last. The name opens the full sequence pop-up
+async function seqDrop(q, id, beforeId) {
+  const order = q.steps.map((t) => t.ticket_id).filter((x) => x !== id);
+  const from = seqOf(state.data.tickets.find((t) => t.ticket_id === id));
+  let at = beforeId ? order.indexOf(beforeId) : order.length;
+  // Never ahead of a finished step
+  const lastDone = order.reduce((k, x, i) => (state.data.tickets.find((t) => t.ticket_id === x).status === 'Done' ? i + 1 : k), 0);
+  at = Math.max(at < 0 ? order.length : at, lastDone);
+  order.splice(at, 0, id);
+  try {
+    status('Saving…');
+    if (from && from !== q) await seqWrite(from, from.steps.map((t) => t.ticket_id).filter((x) => x !== id));
+    await seqWrite(q, order, from === q ? new Set() : new Set([id]));
+    seqMemo = { src: null, list: [] };
+    await load();
+    status(`${id} moved in ${seqName(q)}`); setTimeout(() => status(''), 1500);
+  } catch (ex) { status(ex.message); }
+}
 function renderSequences() {
   const box = $('seq-panel');
   if (!box) return;
@@ -495,23 +543,55 @@ function renderSequences() {
   const finished = all.filter((q) => q.finished);
   let open = true;
   try { open = localStorage.getItem('pd_seq_open') !== 'no'; } catch (e) { /* ignore */ }
-  const card = (q) => {
+  const dropOn = (node, q, beforeId) => {
+    node.addEventListener('dragover', (e) => { e.preventDefault(); node.classList.add('drop'); });
+    node.addEventListener('dragleave', () => node.classList.remove('drop'));
+    node.addEventListener('drop', (e) => {
+      e.preventDefault(); e.stopPropagation(); node.classList.remove('drop');
+      const v = e.dataTransfer.getData('text/plain');
+      if (v.startsWith('task:') && v.slice(5) !== beforeId) seqDrop(q, v.slice(5), beforeId);
+    });
+  };
+  const timeline = (q) => {
+    const study = isEdu(projectOf(q.project) || {});
     const doneN = q.steps.filter((t) => t.status === 'Done').length;
-    const c = el('button', { type: 'button', class: `seq-card${isEdu(projectOf(q.project) || {}) ? ' study' : ''}`, onclick: () => openSequence(q),
-      ondragover: (e) => { e.preventDefault(); c.classList.add('drop'); }, ondragleave: () => c.classList.remove('drop'),
-      ondrop: (e) => { e.preventDefault(); c.classList.remove('drop'); const v = e.dataTransfer.getData('text/plain'); if (v.startsWith('task:')) openSequence(q, v.slice(5)); } },
-      el('strong', {}, q.name),
-      el('span', { class: 'seq-proj' }, projectName(q.project)),
-      el('div', { class: 'seq-dots', 'aria-hidden': 'true' }, q.steps.map((t) => el('span', { class: t.status === 'Done' ? 'on' : t === q.live ? 'live' : '' }))),
-      el('span', { class: 'seq-next' }, q.live ? `Up next: ${q.live.ticket_id} ${q.live.task}` : 'All steps done'),
-      el('span', { class: 'seq-count' }, `${doneN} of ${q.steps.length} done`));
-    return c;
+    const compact = q.steps.length > 10;
+    // Steps that all start with the class code (like "D253 ") drop it inside the blocks; the row name says it
+    const prefix = q.parent ? ((q.parent.task.match(/^[A-Z]\d{3}\s/) || [''])[0]) : '';
+    const track = el('div', { class: `seq-track${compact ? ' compact' : ''}` });
+    q.steps.forEach((t, i) => {
+      if (i) track.append(el('span', { class: 'seq-arrow', 'aria-hidden': 'true' }, '→'));
+      const done = t.status === 'Done';
+      const node = el('button', { type: 'button', class: `seq-node${done ? ' done' : ''}${t === q.live ? ' live' : ''}${i >= q.steps.length / 2 ? ' tip-left' : ''}`,
+        draggable: done ? null : 'true', 'aria-label': `Step ${i + 1}: ${t.ticket_id} ${t.task}`,
+        ondragstart: (e) => { e.dataTransfer.setData('text/plain', `task:${t.ticket_id}`); e.dataTransfer.effectAllowed = 'move'; },
+        onclick: () => openTask({ task: t }) },
+        el('span', { class: 'seq-node-id' }, `${done ? '✓ ' : ''}${t.ticket_id}`),
+        compact ? null : el('span', { class: 'seq-node-name' }, prefix && t.task.startsWith(prefix) ? t.task.slice(prefix.length) : t.task),
+        el('span', { class: 'seq-tip', role: 'tooltip' },
+          el('strong', {}, `${t.ticket_id} ${t.task}`),
+          el('span', {}, `Step ${i + 1} of ${q.steps.length}, ${done ? 'done' : t === q.live ? 'up next' : `${effPriority(t)} priority`}${t.est_hours ? `, ${fmtMins(Number(t.est_hours) * 60)}` : ''}`),
+          t.description ? el('span', { class: 'seq-tip-desc' }, String(t.description).slice(0, 160)) : null,
+          el('em', {}, 'Click for details')));
+      if (!done) dropOn(node, q, t.ticket_id);
+      track.append(node);
+    });
+    const end = el('span', { class: 'seq-end', title: 'Drop a task here to add it as the last step' }, '+');
+    dropOn(end, q, null);
+    track.append(end);
+    return el('div', { class: `seq-row${study ? ' study' : ''}${q.finished ? ' finished' : ''}` },
+      el('div', { class: 'seq-row-head' },
+        el('button', { type: 'button', class: 'seq-title', title: `Open the ${SEQ_LABEL.toLowerCase()}`, onclick: () => openSequence(q) }, seqName(q)),
+        el('span', { class: 'seq-proj' }, projectName(q.project)),
+        el('span', { class: 'seq-count' }, `${doneN} of ${q.steps.length} done${q.live ? `, up next ${q.live.ticket_id}` : ''}`)),
+      track);
   };
   const det = el('details', { class: 'panel seq-panel', open: open || null },
     el('summary', { class: 'projects-head' }, el('h3', {}, `${SEQ_LABEL}s`), el('span', { class: 'field-hint' }, `${active.length} active${finished.length ? `, ${finished.length} finished` : ''}`)),
-    el('div', { class: 'card-actions' }, el('button', { type: 'button', class: 'top-btn', onclick: () => openSequence(null) }, `New ${SEQ_LABEL.toLowerCase()}`)),
-    active.length ? el('div', { class: 'seq-grid' }, active.map(card)) : el('p', { class: 'meter-empty' }, `No ${SEQ_LABEL.toLowerCase()}s yet. Start one to put tasks in the order they need to happen.`),
-    finished.length ? el('details', { class: 'seq-finished' }, el('summary', {}, `Finished (${finished.length})`), el('div', { class: 'seq-grid' }, finished.map(card))) : null);
+    el('div', { class: 'card-actions' }, el('button', { type: 'button', class: 'top-btn', onclick: () => openSequence(null) }, `New ${SEQ_LABEL.toLowerCase()}`),
+      el('span', { class: 'field-hint' }, 'Drag a task from the table onto a block to put it before that step, or onto + to add it last')),
+    active.length ? el('div', { class: 'seq-rows' }, active.map(timeline)) : el('p', { class: 'meter-empty' }, `No ${SEQ_LABEL.toLowerCase()}s yet. Start one to put tasks in the order they need to happen.`),
+    finished.length ? el('details', { class: 'seq-finished' }, el('summary', {}, `Finished (${finished.length})`), el('div', { class: 'seq-rows' }, finished.map(timeline))) : null);
   det.addEventListener('toggle', () => { try { localStorage.setItem('pd_seq_open', det.open ? 'yes' : 'no'); } catch (e) { /* ignore */ } });
   box.replaceChildren(det);
 }
