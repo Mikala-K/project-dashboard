@@ -432,7 +432,9 @@ function route() {
 function render() {
   if (!state.data) return;
   const r = route();
-  $('hello').textContent = `Hi ${state.data.user.name}`;
+  // The gear by your name opens Settings (account, connections, hour preferences)
+  $('hello').replaceChildren(`Hi ${state.data.user.name}`,
+    el('button', { type: 'button', class: 'gear', title: 'Settings', 'aria-label': 'Settings', onclick: () => openHoursSetup() }, '⚙'));
   for (const v of ['home', 'tasks', 'log', 'hours', 'project']) $(`view-${v}`).hidden = v !== r.view;
   const wide = r.view === 'tasks' || r.view === 'log' || r.view === 'hours';
   $('next-section').hidden = wide;
@@ -2720,7 +2722,17 @@ function openHoursSetup() {
       el('button', { type: 'button', class: 'link', onclick: () => { offs.push({ week: mondayOf(todayIso()), hours: 8, paid: false, note: '' }); drawOffs(); } }, '+ Add time off'));
   };
   drawOffs();
-  showDialog('Preferences', [
+  const meRow = (state.data.team || []).find((p) => p.name === state.data.user.name) || {};
+  const role = String(meRow.role || state.data.user.role || 'member');
+  showDialog('Settings', [
+    el('h3', { class: 'end-title' }, 'Account'),
+    el('div', { class: 'settings-grid' },
+      el('span', { class: 'field-label' }, 'Name'), el('span', {}, state.data.user.name),
+      el('span', { class: 'field-label' }, 'Access level'), el('span', {}, role.toLowerCase() === 'admin' ? 'Admin: every project, task, plan and Log' : 'Member: your assigned projects and tasks'),
+      el('span', { class: 'field-label' }, 'Sign-in'), el('span', {}, 'Private key link. Google sign-in with your WIPP Data account is planned')),
+    el('h3', { class: 'end-title' }, 'Connections'),
+    el('p', { class: 'field-hint' }, 'Coming with the multi-user phase: connect your own Google Calendar (busy times for the game plan), Google Drive (project notes), n8n, and Claude or ChatGPT, each through its own sign-in'),
+    el('h3', { class: 'end-title' }, 'Hour preferences'),
     el('p', { class: 'form-sub' }, 'Your own settings. Hours still come from the Log.'),
     el('h3', { class: 'end-title' }, 'Weekly hours'),
     el('div', { class: 'row' },
