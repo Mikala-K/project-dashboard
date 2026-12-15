@@ -790,3 +790,43 @@ button.gp-meeting:hover { background: rgba(168,230,190,.26); }
 .meeting-facts { display: grid; gap: 8px; line-height: 1.45; }
 .btn-link { display: inline-flex; align-items: center; text-decoration: none; color: var(--ink); }
 .meeting-preview p { margin: 0; }
+
+/* Stamps on tasks: Study (education) and a task's step in its sequence */
+.stamps { display: inline-flex; gap: 6px; margin-left: 6px; vertical-align: middle; flex-wrap: wrap; }
+.stamp { font-size: 11px; line-height: 1; padding: 3px 7px; border-radius: 999px; border: 1px solid var(--line); background: none; color: var(--ink-soft); white-space: nowrap; }
+.stamp.study { color: #f2a68a; border-color: rgba(242, 166, 138, 0.5); background: rgba(242, 166, 138, 0.12); }
+button.stamp.seq { cursor: pointer; color: var(--link); border-color: rgba(76, 195, 224, 0.45); }
+button.stamp.seq.live { background: rgba(76, 195, 224, 0.15); }
+button.stamp.seq:hover { background: rgba(76, 195, 224, 0.25); }
+.gp-seq { color: var(--link); font-size: 11px; }
+/* Sequence pop-up */
+.seq-list { list-style: none; padding: 0; margin: 6px 0; display: grid; gap: 6px; }
+.seq-step { display: grid; grid-template-columns: 28px 1fr auto; align-items: center; gap: 8px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--field); border: 1px solid var(--line); }
+.seq-step .seq-mark { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; border: 1px solid var(--line); color: var(--ink-soft); }
+.seq-step.done { opacity: 0.6; }
+.seq-step.done .seq-name { text-decoration: line-through; }
+.seq-step.done .seq-mark { background: #4fc3a1; border-color: #4fc3a1; color: #11121b; }
+.seq-step.live { border-color: var(--accent); background: rgba(29, 143, 179, 0.12); }
+.seq-step.live .seq-mark { background: var(--accent); border-color: var(--accent); color: #fff; }
+.seq-step em { font-style: normal; font-size: 12px; color: var(--ink-soft); }
+.seq-step.live em { color: #f0788a; }
+.seq-btns { display: flex; gap: 4px; }
+.seq-btns .link { font-size: 15px; padding: 0 4px; }
+/* Sequences panel on the Tasks tab */
+.seq-panel { margin-bottom: 14px; }
+.seq-panel > summary { cursor: pointer; list-style: none; }
+.seq-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-top: 10px; }
+.seq-card { text-align: left; display: grid; gap: 6px; padding: 12px; border-radius: var(--radius-sm); background: var(--field); border: 1px solid var(--line); border-left: 4px solid var(--accent); color: var(--ink); cursor: pointer; }
+.seq-card.study { border-left-color: #f2a68a; }
+.seq-card.study strong { color: #f2a68a; }
+.seq-card.drop { outline: 2px dashed var(--link); }
+.seq-card strong { font-family: var(--font-head); font-weight: 500; font-size: 16px; }
+.seq-proj, .seq-count { font-size: 12px; color: var(--ink-soft); }
+.seq-next { font-size: 13px; }
+.seq-dots { display: flex; gap: 4px; flex-wrap: wrap; }
+.seq-dots span { width: 10px; height: 10px; border-radius: 50%; border: 1px solid var(--line); }
+.seq-dots span.on { background: #4fc3a1; border-color: #4fc3a1; }
+.seq-dots span.live { background: var(--accent); border-color: var(--accent); }
+.seq-finished { margin-top: 10px; }
+.seq-finished > summary { cursor: pointer; color: var(--ink-soft); font-size: 13px; }
+tr[draggable="true"] { cursor: grab; }

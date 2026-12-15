@@ -607,6 +607,36 @@ function gpFreeIn(day, win, g) {
   return out.map(([s, e]) => [Math.ceil(s / 30) * 30, Math.floor(e / 30) * 30]).filter(([s, e]) => e - s >= 30);
 }
 
+// Places tasks in priority order, but a sequence step only once the step before it has a spot, and only in a block
+// at or after that spot. place(t, afterKey) returns false when there's no room (that step and the ones after it wait)
+function gpInOrder(list, placedAt, place) {
+  const after = (t) => {
+    let k = '';
+    for (const id of blockedIds(t)) {
+      const b = gpTicket(id);
+      if (!b || b.status === 'Done') continue;
+      if (!placedAt[id]) return null;
+      if (placedAt[id] > k) k = placedAt[id];
+    }
+    return k;
+  };
+  let pending = [...list];
+  let moved = true;
+  while (moved) {
+    moved = false;
+    for (const t of [...pending]) {
+      const k = after(t);
+      if (k === null) continue;
+      pending = pending.filter((x) => x !== t);
+      moved = true;
+      place(t, k);
+    }
+  }
+  return pending;
+}
+// A sequence step still waiting on a step that isn't anywhere in the plan this week
+const gpWaitingUnplaced = (t, placed) => blockedIds(t).some((id) => { const b = gpTicket(id); return b && b.status !== 'Done' && !placed.has(id); });
+
 function gpGenerate(ws) {
   const g = gpState(ws);
   const today = todayIso();
@@ -643,21 +673,28 @@ function gpGenerate(ws) {
     }
     return made;
   };
+  // Where each task sits, so sequence steps land after the step before them
+  const placedAt = {};
+  keep.forEach((b) => gpIds(b).forEach((id) => { placedAt[id] = gpKey(b); }));
   // Education goes in first so school time isn't squeezed out by work; it only takes education tasks
   const eduTasks = gpCandidates().filter((t) => isEduTicket(t) && !keep.some((b) => gpIds(b).includes(t.ticket_id))).sort(gpRank);
   const eduKept = keep.filter((b) => !b.session_id && gpBlockEdu(b)).reduce((t, b) => t + gpLen(b), 0);
   const eduLeft = set.setUp && eduTasks.length ? Math.max(0, (set.education || 0) - (ws <= today ? weekData(ws).edu : 0) - eduKept) * 60 : 0;
   const eduBlocks = carve(eduLeft, openSegs());
   const eduRoom = eduBlocks.map((b) => gpLen(b));
-  for (const t of eduTasks) {
+  gpInOrder(eduTasks, placedAt, (t, after) => {
     const est = gpEst(t);
-    let i = eduRoom.findIndex((r) => r >= est - 0.001);
-    if (i < 0) i = eduRoom.findIndex((r) => r > 0); // a big class still starts in the first education block with room
-    if (i < 0) break;
+    const ok = (j) => gpKey(eduBlocks[j]) >= after;
+    let i = eduRoom.findIndex((r, j) => ok(j) && r >= est - 0.001);
+    if (i < 0) i = eduRoom.findIndex((r, j) => ok(j) && r > 0); // a big class still starts in the first education block with room
+    if (i < 0) return false;
     gpInsert(eduBlocks[i], t.ticket_id);
     eduRoom[i] = round2(eduRoom[i] - est);
-  }
+    placedAt[t.ticket_id] = gpKey(eduBlocks[i]);
+    return true;
+  });
   const eduUsed = eduBlocks.filter((b) => gpIds(b).length);
+  eduUsed.forEach((b) => gpIds(b).forEach((id) => { placedAt[id] = gpKey(b); }));
   g.blocks = [...keep, ...eduUsed];
   const blocks = carve(left, openSegs());
   g.blocks = keep;
@@ -668,17 +705,19 @@ function gpGenerate(ws) {
   const room = blocks.map((b) => gpLen(b));
   const placed = new Set(keep.flatMap(gpIds));
   const leftOver = [];
-  for (const t of gpCandidates().filter((x) => !placed.has(x.ticket_id) && !isEduTicket(x)).sort(gpRank)) {
+  gpInOrder(gpCandidates().filter((x) => !placed.has(x.ticket_id) && !isEduTicket(x)).sort(gpRank), placedAt, (t, after) => {
     const due = toIso(t.due_date);
-    if (repeatState(t) && (!due || due >= addDays(ws, 7))) continue; // repeating tasks only in the week they're due
+    if (repeatState(t) && (!due || due >= addDays(ws, 7))) return true; // repeating tasks only in the week they're due
     const est = gpEst(t);
-    const ok = (i) => !due || due < (blocks[0] || {}).date || blocks[i].date <= due;
+    const ok = (i) => (!due || due < (blocks[0] || {}).date || blocks[i].date <= due) && gpKey(blocks[i]) >= after;
     let i = byOrder.find((j) => ok(j) && room[j] >= est - 0.001);
-    if (i === undefined && due) i = byOrder.find((j) => room[j] >= est - 0.001);
-    if (i === undefined) { leftOver.push(t); continue; }
+    if (i === undefined && due) i = byOrder.find((j) => gpKey(blocks[j]) >= after && room[j] >= est - 0.001);
+    if (i === undefined) { leftOver.push(t); return true; }
     gpInsert(blocks[i], t.ticket_id);
     room[i] = round2(room[i] - est);
-  }
+    placedAt[t.ticket_id] = gpKey(blocks[i]);
+    return true;
+  });
   // Flexible days: High and Medium work that didn't fit can stretch those blocks by up to an hour on each side
   const all = [...keep, ...eduUsed, ...blocks];
   for (const t of leftOver.filter((x) => gpPri(x) <= 1)) {
@@ -822,6 +861,7 @@ function gpChip(ws, t, from) {
     el('button', { type: 'button', class: 'gp-chip-main', onclick: () => { g.sel = g.sel === t.ticket_id ? null : t.ticket_id; gpRerender(ws); } },
       gpContinued(t) ? el('span', { class: 'gp-cont', title: `${fmtMins(gpContinued(t).logged * 60)} logged so far, ${fmtMins(gpContinued(t).remaining * 60)} still needed` }, 'Continued ') : null,
       el('strong', {}, t.ticket_id), ` ${t.task}`,
+      seqOf(t) ? el('span', { class: 'gp-seq', title: `${SEQ_LABEL}: ${seqOf(t).name}` }, ` 🔗${seqOf(t).steps.indexOf(t) + 1}/${seqOf(t).steps.length}`) : null,
       t.parent_ticket && gpTicket(t.parent_ticket) ? el('span', { class: 'gp-parent' }, ` (${t.parent_ticket})`) : null),
     el('button', { type: 'button', class: 'gp-est', title: 'Change the estimate', onclick: () => gpEditEst(ws, t) }, fmtMins(est * 60)),
     from !== null ? el('button', { type: 'button', class: 'gp-x', 'aria-label': `Move ${t.ticket_id} to the next block`, title: 'Move to the next block', onclick: () => gpRemoveTask(ws, t.ticket_id, from) }, '×') : null,
@@ -1128,7 +1168,7 @@ function gamePlanPanel(ws) {
 
   // Tasks not in any block: the next 5 by priority, or all of them
   // Continued tasks (progress logged, not finished) sit at the top
-  const loose = gpCandidates().filter((t) => !placed.has(t.ticket_id) && !eduHidden(t))
+  const loose = gpCandidates().filter((t) => !placed.has(t.ticket_id) && !eduHidden(t) && !gpWaitingUnplaced(t, placed))
     .sort((a, b) => (gpContinued(a) ? 0 : 1) - (gpContinued(b) ? 0 : 1) || gpRank(a, b));
   const shown = g.trayAll ? loose : loose.slice(0, GP_TRAY_TOP);
   const tray = el('div', { class: 'gp-tray' },

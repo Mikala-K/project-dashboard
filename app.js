@@ -149,10 +149,15 @@ function projectGroup(p) {
 // Chain-linked next steps: a task with open subtasks is never shown itself. Its first open subtask
 // (by task number, Backlog last) stands in for it, all the way down. That step inherits the parent's
 // priority when the parent's is higher, so a High parent always surfaces its next step as High.
-const sortSubs = (list) => [...list].sort(byStatusThenId);
+// Subtasks in a sequence sort in sequence order; the rest by task number. A step still waiting on an earlier
+// step never stands in for its parent: the live step (nothing open ahead of it) does
+const sortSubs = (list) => [...list].sort((a, b) => (a.status === 'Backlog') - (b.status === 'Backlog') || bySeq(a, b) || idNum(a.ticket_id) - idNum(b.ticket_id));
 function nextStep(t) {
-  const kids = sortSubs(subtasksOf(t)).filter((k) => k.status !== 'Backlog');
-  return kids.length ? nextStep(kids[0]) : t;
+  const kids = sortSubs(subtasksOf(t)).filter((k) => k.status !== 'Backlog' && k.status !== 'Done')
+    .sort((a, b) => isWaiting(a) - isWaiting(b));
+  const all = sortSubs(subtasksOf(t)).filter((k) => k.status !== 'Backlog');
+  const pick = kids[0] || all[0];
+  return pick ? nextStep(pick) : t;
 }
 // Repeating tasks stay out of Up next until the day before they're due.
 // Their priority climbs on its own: Low until then, Medium the day before, High on the due date (or overdue).
@@ -179,8 +184,51 @@ const PRI_ORDER = { High: 0, Medium: 1, Low: 2 };
 // A task that another open task lists in "Blocked by" is High for whoever has it, so the blocker gets cleared first
 const blockedIds = (t) => String(t.blocked_by || '').split(/[\s,]+/).filter(Boolean);
 const waitingOn = (t) => state.data.tickets.filter((b) => b.status !== 'Done' && b.ticket_id !== t.ticket_id && blockedIds(b).includes(t.ticket_id));
+// ---------- sequences ----------
+// A sequence is tasks (and subtasks) linked in order through "Blocked by": each step comes after the one it's
+// blocked by. Only the live step (nothing open ahead of it) shows in Up next and the game plan, and it's High.
+// Steps behind it keep their own priority (Low by default) until it's their turn
+const SEQ_LABEL = 'Sequence';
+const isWaiting = (t) => blockedIds(t).some((id) => { const b = state.data.tickets.find((x) => x.ticket_id === id); return b && b.status !== 'Done'; });
+let seqMemo = { src: null, list: [] };
+function sequences() {
+  const T = state.data.tickets;
+  if (seqMemo.src === T) return seqMemo.list;
+  const byId = Object.fromEntries(T.map((t) => [t.ticket_id, t]));
+  const adj = {};
+  const link = (a, b) => { (adj[a] = adj[a] || new Set()).add(b); (adj[b] = adj[b] || new Set()).add(a); };
+  T.forEach((t) => blockedIds(t).forEach((id) => { if (byId[id] && id !== t.ticket_id) link(t.ticket_id, id); }));
+  const seen = new Set();
+  const list = [];
+  for (const id of Object.keys(adj).sort((a, b) => idNum(a) - idNum(b))) {
+    if (seen.has(id)) continue;
+    const comp = []; const stack = [id]; seen.add(id);
+    while (stack.length) { const x = stack.pop(); comp.push(byId[x]); adj[x].forEach((y) => { if (!seen.has(y)) { seen.add(y); stack.push(y); } }); }
+    list.push(seqOrder(comp, byId));
+  }
+  seqMemo = { src: T, list };
+  return list;
+}
+// Steps in order: each after the steps it's blocked by (ties by task number)
+function seqOrder(comp, byId) {
+  const ids = new Set(comp.map((t) => t.ticket_id));
+  const done = new Set();
+  const left = [...comp].sort((a, b) => idNum(a.ticket_id) - idNum(b.ticket_id));
+  const steps = [];
+  while (left.length) {
+    const i = left.findIndex((t) => blockedIds(t).filter((x) => ids.has(x)).every((x) => done.has(x)));
+    const t = left.splice(i < 0 ? 0 : i, 1)[0];
+    done.add(t.ticket_id); steps.push(t);
+  }
+  const parents = [...new Set(steps.map((t) => t.parent_ticket).filter(Boolean))];
+  const parent = parents.length === 1 && steps.every((t) => t.parent_ticket === parents[0]) ? byId[parents[0]] : null;
+  const live = steps.find((t) => t.status !== 'Done') || null;
+  return { steps, parent, live, project: (parent || steps[0]).project, name: parent ? parent.task : steps[0].task, finished: !live };
+}
+const seqOf = (t) => (t && t.ticket_id ? sequences().find((q) => q.steps.some((x) => x.ticket_id === t.ticket_id)) : null);
+const bySeq = (a, b) => { const q = seqOf(a); return q && q === seqOf(b) ? q.steps.indexOf(a) - q.steps.indexOf(b) : 0; };
 function effPriority(t) {
-  if (t.ticket_id && waitingOn(t).length) return 'High';
+  if (t.ticket_id && waitingOn(t).length && !isWaiting(t)) return 'High';
   const rep = repeatState(t);
   if (rep) return rep.priority;
   const set = t.priority || 'Low';
@@ -199,7 +247,7 @@ function upNext() {
     .map((root) => {
       const step = nextStep(root);
       const mine = split(step.assignee).includes(me) || (!step.assignee && step !== root && split(root.assignee).includes(me));
-      if (!mine || seen.has(step.ticket_id)) return null;
+      if (!mine || seen.has(step.ticket_id) || (step.status !== 'Done' && isWaiting(step))) return null;
       seen.add(step.ticket_id);
       const parent = step === root ? null : d.tickets.find((x) => x.ticket_id === step.parent_ticket);
       const eff = RANK_NAME[topRank(effPriority(step), effPriority(root))];
@@ -332,8 +380,8 @@ function taskRow(t, opts = {}) {
     t.status !== 'Open' ? t.status : null,
     opts.markSub ? null : (t.category || null),
     opts.showAssignee ? (t.assignee || 'Unassigned') : null,
-    t.blocked_by ? `Waiting on ${t.blocked_by}` : null,
-    !opts.markSub && waitingOn(t).length ? `Blocking ${waitingOn(t).map((b) => b.ticket_id).join(', ')}` : null,
+    t.blocked_by && !seqOf(t) ? `Waiting on ${t.blocked_by}` : null,
+    !opts.markSub && waitingOn(t).length && !seqOf(t) ? `Blocking ${waitingOn(t).map((b) => b.ticket_id).join(', ')}` : null,
   ].filter(Boolean);
   const handoff = handoffFor(t);
   const parent = opts.markSub && t.parent_ticket ? (t._parent || state.data.tickets.find((x) => x.ticket_id === t.parent_ticket)) : null;
@@ -342,9 +390,10 @@ function taskRow(t, opts = {}) {
     el('div', {},
       el('button', { type: 'button', class: 'task-open', onclick: () => openTask({ task: t }) },
         el('span', { class: 'task-id' }, t.ticket_id), ' ', el('span', { class: 'task-name' }, t.task)),
+      taskStamps(t),
       el('span', { class: 'task-meta' }, meta.map((m) => el('span', {}, m))),
       handoff ? el('span', { class: 'task-handoff' }, handoff) : null,
-      opts.markSub && waitingOn(t).length ? el('span', { class: 'task-parent' }, `${waitingOn(t).map((b) => b.ticket_id).join(', ')} is waiting on this`) : null,
+      opts.markSub && waitingOn(t).length && !seqOf(t) ? el('span', { class: 'task-parent' }, `${waitingOn(t).map((b) => b.ticket_id).join(', ')} is waiting on this`) : null,
       parent ? el('span', { class: 'task-parent' }, 'Subtask of ',
         el('button', { type: 'button', class: 'link', onclick: () => openTask({ task: parent }) }, `${parent.ticket_id} ${parent.task}`)) : null,
       kids.length && !opts.expandAll ? el('button', {
@@ -354,9 +403,117 @@ function taskRow(t, opts = {}) {
     ),
   );
   if (kids.length && expanded) {
-    li.append(el('ul', { class: 'task-list sub' }, kids.sort(byStatusThenId).map((k) => taskRow(k, { showAssignee: true }))));
+    li.append(el('ul', { class: 'task-list sub' }, sortSubs(kids).map((k) => taskRow(k, { showAssignee: true }))));
   }
   return li;
+}
+
+// Small stamps on a task: Study for education work, and the task's place in its sequence (opens the sequence)
+function taskStamps(t) {
+  const q = seqOf(t);
+  const study = isEduTicket(t);
+  if (!q && !study) return null;
+  const pos = q ? q.steps.indexOf(q.steps.find((x) => x.ticket_id === t.ticket_id)) + 1 : 0;
+  return el('span', { class: 'stamps' },
+    study ? el('span', { class: 'stamp study', title: `${STUDY_LABEL} (education)` }, `📖 ${STUDY_LABEL}`) : null,
+    q ? el('button', { type: 'button', class: `stamp seq${q.live === t ? ' live' : ''}`, title: `Open the ${SEQ_LABEL.toLowerCase()}: ${q.name}`,
+      onclick: (e) => { e.stopPropagation(); openSequence(q); } }, `🔗 Step ${pos} of ${q.steps.length}`) : null);
+}
+
+// The whole sequence in a pop-up: finished steps ticked, the live step highlighted, the rest in order. Steps not
+// done yet can be moved up or down, taken out, and new ones added at the end. Saving rewrites "Blocked by" so
+// each step comes after the one above it. Passing no sequence starts a new one
+function openSequence(q, addId) {
+  const d = state.data;
+  const order = q ? q.steps.map((t) => t.ticket_id) : [];
+  const before = new Map((q ? q.steps : []).map((t) => [t.ticket_id, t]));
+  const added = new Set();
+  if (addId && !order.includes(addId)) { order.push(addId); added.add(addId); }
+  const tk = (id) => d.tickets.find((t) => t.ticket_id === id);
+  const list = el('ol', { class: 'seq-list' });
+  const pick = el('select', { class: 'inline-select' });
+  const draw = () => {
+    const live = order.map(tk).find((t) => t && t.status !== 'Done');
+    list.replaceChildren(...order.map((id, i) => {
+      const t = tk(id);
+      const done = t.status === 'Done';
+      const movable = !done;
+      const prevOpen = i > 0 && tk(order[i - 1]).status !== 'Done';
+      return el('li', { class: `seq-step${done ? ' done' : ''}${t === live ? ' live' : ''}` },
+        el('span', { class: 'seq-mark' }, done ? '✓' : t === live ? '▶' : String(i + 1)),
+        el('span', { class: 'seq-name' }, el('strong', {}, t.ticket_id), ` ${t.task}`,
+          el('em', {}, done ? ' done' : t === live ? ' up next' : ` ${effPriority(t)}`)),
+        movable ? el('span', { class: 'seq-btns' },
+          el('button', { type: 'button', class: 'link', disabled: !prevOpen || null, title: 'Move up', onclick: () => { [order[i - 1], order[i]] = [order[i], order[i - 1]]; draw(); } }, '↑'),
+          el('button', { type: 'button', class: 'link', disabled: i === order.length - 1 || null, title: 'Move down', onclick: () => { [order[i + 1], order[i]] = [order[i], order[i + 1]]; draw(); } }, '↓'),
+          el('button', { type: 'button', class: 'link remove', title: `Take out of the ${SEQ_LABEL.toLowerCase()}`, onclick: () => { order.splice(i, 1); draw(); } }, '×')) : null);
+    }));
+    const open = d.tickets.filter((t) => t.status !== 'Done' && !order.includes(t.ticket_id) && !seqOf(t))
+      .sort((a, b) => String(a.project).localeCompare(String(b.project)) || idNum(a.ticket_id) - idNum(b.ticket_id));
+    pick.replaceChildren(el('option', { value: '' }, 'Add a step…'), ...open.map((t) => el('option', { value: t.ticket_id }, `${t.ticket_id} ${t.task} (${projectName(t.project)})`)));
+  };
+  draw();
+  const parent = q && q.parent;
+  showDialog(q ? `${SEQ_LABEL}: ${q.name}` : `New ${SEQ_LABEL.toLowerCase()}`, [
+    el('p', { class: 'field-hint' }, q ? `${projectName(q.project)}${parent ? `. Closes out ${parent.ticket_id} ${parent.task} once every step is done` : ''}` : 'Add the steps in the order they need to happen'),
+    el('p', { class: 'field-hint' }, 'Only the step marked ▶ shows in Up next and the game plan, as High. Steps behind it keep their own priority and show up as each one before them is checked off'),
+    list,
+    el('div', { class: 'row' }, pick, el('button', { type: 'button', class: 'top-btn', onclick: () => { if (pick.value) { order.push(pick.value); added.add(pick.value); draw(); } } }, 'Add')),
+  ], async () => {
+    if (order.length < 2 && !q) throw new Error('A sequence needs at least 2 steps');
+    const inSeq = new Set(order);
+    const writes = [];
+    // Each step is blocked by the step above it (finished steps keep their links so the sequence stays whole)
+    order.forEach((id, i) => {
+      const t = tk(id);
+      if (t.status === 'Done') return;
+      const others = blockedIds(t).filter((x) => !before.has(x) && !inSeq.has(x));
+      const want = [...(i ? [order[i - 1]] : []), ...others].join(', ');
+      const upd = {};
+      if (want !== blockedIds(t).join(', ')) upd.blocked_by = want;
+      if (added.has(id) && t.priority !== 'Low') upd.priority = 'Low'; // new steps start Low; the live step shows High on its own
+      if (Object.keys(upd).length) writes.push({ ticket_id: id, ...upd });
+    });
+    // Steps taken out lose their links to the sequence
+    for (const [id, t] of before) {
+      if (inSeq.has(id) || t.status === 'Done') continue;
+      writes.push({ ticket_id: id, blocked_by: blockedIds(t).filter((x) => !before.has(x)).join(', ') });
+    }
+    for (const w of writes) await post('ticket/update', w);
+    seqMemo = { src: null, list: [] };
+    await load();
+    status(writes.length ? `${SEQ_LABEL} saved` : 'No changes'); setTimeout(() => status(''), 1500);
+  }, 'Save order');
+}
+
+// Tasks tab: every sequence at a glance, above the table (collapsible; remembered in this browser)
+function renderSequences() {
+  const box = $('seq-panel');
+  if (!box) return;
+  const all = sequences().filter((q) => !(workOnly() && isEdu(projectOf(q.project) || {})));
+  const active = all.filter((q) => !q.finished);
+  const finished = all.filter((q) => q.finished);
+  let open = true;
+  try { open = localStorage.getItem('pd_seq_open') !== 'no'; } catch (e) { /* ignore */ }
+  const card = (q) => {
+    const doneN = q.steps.filter((t) => t.status === 'Done').length;
+    const c = el('button', { type: 'button', class: `seq-card${isEdu(projectOf(q.project) || {}) ? ' study' : ''}`, onclick: () => openSequence(q),
+      ondragover: (e) => { e.preventDefault(); c.classList.add('drop'); }, ondragleave: () => c.classList.remove('drop'),
+      ondrop: (e) => { e.preventDefault(); c.classList.remove('drop'); const v = e.dataTransfer.getData('text/plain'); if (v.startsWith('task:')) openSequence(q, v.slice(5)); } },
+      el('strong', {}, q.name),
+      el('span', { class: 'seq-proj' }, projectName(q.project)),
+      el('div', { class: 'seq-dots', 'aria-hidden': 'true' }, q.steps.map((t) => el('span', { class: t.status === 'Done' ? 'on' : t === q.live ? 'live' : '' }))),
+      el('span', { class: 'seq-next' }, q.live ? `Up next: ${q.live.ticket_id} ${q.live.task}` : 'All steps done'),
+      el('span', { class: 'seq-count' }, `${doneN} of ${q.steps.length} done`));
+    return c;
+  };
+  const det = el('details', { class: 'panel seq-panel', open: open || null },
+    el('summary', { class: 'projects-head' }, el('h3', {}, `${SEQ_LABEL}s`), el('span', { class: 'field-hint' }, `${active.length} active${finished.length ? `, ${finished.length} finished` : ''}`)),
+    el('div', { class: 'card-actions' }, el('button', { type: 'button', class: 'top-btn', onclick: () => openSequence(null) }, `New ${SEQ_LABEL.toLowerCase()}`)),
+    active.length ? el('div', { class: 'seq-grid' }, active.map(card)) : el('p', { class: 'meter-empty' }, `No ${SEQ_LABEL.toLowerCase()}s yet. Start one to put tasks in the order they need to happen.`),
+    finished.length ? el('details', { class: 'seq-finished' }, el('summary', {}, `Finished (${finished.length})`), el('div', { class: 'seq-grid' }, finished.map(card))) : null);
+  det.addEventListener('toggle', () => { try { localStorage.setItem('pd_seq_open', det.open ? 'yes' : 'no'); } catch (e) { /* ignore */ } });
+  box.replaceChildren(det);
 }
 
 // Top 5 normally; top 10 when Up next is widened or "Show top 10" is open
@@ -642,6 +799,7 @@ async function quickSave(t, key, value) {
 
 function renderTasks() {
   const d = state.data;
+  renderSequences();
   const f = state.filter;
   const sel = (key, label, options) => field(label, el('select', {
     onchange: (e) => { f[key] = e.target.value; render(); },
@@ -697,6 +855,7 @@ function renderTasks() {
       ticket_id: el('td', { class: 'id-cell' }, t.ticket_id),
       task: el('td', { class: 'task-cell' },
         el('button', { type: 'button', class: 'task-open', onclick: () => openTask({ task: t }) }, el('span', { class: 'task-name' }, t.task)),
+        taskStamps(t),
         kids.length ? el('button', { type: 'button', class: 'link sub-toggle', 'aria-expanded': String(open), onclick: () => {
           if (open) state.openTasks.delete(t.ticket_id); else state.openTasks.add(t.ticket_id);
           render();
@@ -720,7 +879,9 @@ function renderTasks() {
       milestone_id: el('td', {}, pick(t, 'milestone_id', [['', 'None'], ...d.milestones.filter((m) => m.project_id === t.project).map((m) => [m.milestone_id, m.milestone])], 'Milestone')),
       due_date: el('td', { class: 'nowrap' }, t.due_date || ''),
     };
-    return el('tr', { class: isSub ? 'sub-row' : '' },
+    // Drag any open task onto a sequence card above to add it as that sequence's last step
+    return el('tr', { class: isSub ? 'sub-row' : '', draggable: t.status !== 'Done' ? 'true' : null,
+      ondragstart: (e) => { e.dataTransfer.setData('text/plain', `task:${t.ticket_id}`); e.dataTransfer.effectAllowed = 'link'; } },
       columns.map(([k]) => cells[k]),
       el('td', {}, el('input', { type: 'checkbox', class: 'tick', 'aria-label': `Check off ${t.task}`, onchange: (e) => { e.target.checked = false; openComplete(t); } })));
   };
@@ -728,7 +889,7 @@ function renderTasks() {
   const rows = [];
   for (const t of tops.sort(cmp)) {
     rows.push(row(t, false));
-    if (state.openTasks.has(t.ticket_id)) for (const k of subtasksOf(t).sort(cmp)) rows.push(row(k, true));
+    if (state.openTasks.has(t.ticket_id)) for (const k of subtasksOf(t).sort((a, b) => bySeq(a, b) || cmp(a, b))) rows.push(row(k, true));
   }
   $('task-table').classList.toggle('ticketing', state.ticketing);
   $('task-table').replaceChildren(rows.length
