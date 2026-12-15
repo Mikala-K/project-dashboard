@@ -1272,3 +1272,134 @@ function gpMeetingPreview(x) {
       logged ? el('button', { type: 'button', class: 'primary', onclick: () => { dlg.close(); openLogEdit(logged); } }, 'Edit entry') : null)));
   dlg.showModal();
 }
+
+// ---------- month view ----------
+// A month at a glance: days already passed are grayed with what was logged (click for the day's sessions and
+// entries), days ahead show your scheduled blocks (teal, study in peach), busy times on hover, days you're off,
+// weeks with time off, and projects with start and end dates as a hazy band from kickoff to wrap-up. Pick more
+// people to overlay their logged hours, time off and projects (scheduled blocks and busy times are your own)
+const MONTH_COLORS = ['#4cc3e0', '#e8b75a', '#b48ef0', '#4fc3a1', '#f0788a', '#7aa2f7', '#f2a68a', '#c3e04c'];
+const PERSON_COLORS = ['#4cc3e0', '#e8b75a', '#b48ef0', '#4fc3a1'];
+const monthState = { ym: '', people: null, cache: {}, day: '' };
+function openMonth() {
+  const today = todayIso();
+  if (!monthState.ym) monthState.ym = today.slice(0, 7);
+  if (!monthState.people) monthState.people = [state.data.user.name];
+  monthState.day = '';
+  const dlg = $('dialog');
+  dlg.classList.add('wide');
+  dlg.replaceChildren(el('div', { class: 'month-view', id: 'month-view' }));
+  dlg.showModal();
+  drawMonth();
+}
+async function monthLoadWeeks(weeks) {
+  const need = weeks.filter((ws) => ws >= mondayOf(todayIso()) && !monthState.cache[ws] && !((state.gp || {})[ws] || {}).loaded);
+  if (!need.length) return;
+  need.forEach((ws) => { monthState.cache[ws] = { loading: true, busy: [], blocks: [] }; });
+  await Promise.all(need.map(async (ws) => {
+    try {
+      const out = await gpCall('week', { week_start: ws });
+      monthState.cache[ws] = { busy: out.busy || [], blocks: (out.blocks || []).filter((b) => b.status !== 'removed').map(gpFromServer) };
+    } catch (e) { monthState.cache[ws] = { busy: [], blocks: [], error: e.message }; }
+  }));
+  if ($('month-view')) drawMonth();
+}
+function monthWeekData(ws) {
+  const g = (state.gp || {})[ws];
+  if (g && g.loaded) return { busy: g.busy || [], blocks: g.blocks || [] };
+  return monthState.cache[ws] || { busy: [], blocks: [] };
+}
+function drawMonth() {
+  const box = $('month-view');
+  if (!box) return;
+  const d = state.data;
+  const today = todayIso();
+  const [y, m] = monthState.ym.split('-').map(Number);
+  const first = `${monthState.ym}-01`;
+  const last = isoOf(new Date(y, m, 0));
+  const gridStart = mondayOf(first);
+  const gridEnd = addDays(mondayOf(last), 6);
+  const weeks = [];
+  for (let ws = gridStart; ws <= gridEnd; ws = addDays(ws, 7)) weeks.push(ws);
+  monthLoadWeeks(weeks);
+  const people = monthState.people;
+  const pColor = (p) => PERSON_COLORS[Math.max(0, d.people.indexOf(p)) % PERSON_COLORS.length];
+  // Projects with dates, for the people picked (owner or member), not canceled
+  const dated = d.projects.filter((p) => toIso(p.start_date) && !['Canceled'].includes(p.status)
+    && people.some((who) => split(p.owner).includes(who) || split(p.members).includes(who)));
+  const pc = (p) => MONTH_COLORS[dated.indexOf(p) % MONTH_COLORS.length];
+  const projOn = (day) => dated.filter((p) => toIso(p.start_date) <= day && (!toIso(p.end_date) ? toIso(p.start_date) === day : day <= toIso(p.end_date)));
+  const logsOn = (who, day) => d.log.filter((l) => l.completed_by === who && logDay(l) === day && l.source !== 'Removed');
+  const offOf = (who, ws) => { const hp = hoursPlan(who); const x = hp && (hp.raw.time_off || {})[ws]; return x && Number(x.hours) > 0 ? x : null; };
+  const mine = state.data.user.name;
+  const showMine = people.includes(mine);
+  const cell = (day) => {
+    const inMonth = day.slice(0, 7) === monthState.ym;
+    const past = day < today;
+    const wd = monthWeekData(mondayOf(day));
+    const blocks = showMine ? wd.blocks.filter((b) => b.date === day) : [];
+    const busy = showMine ? wd.busy.filter((b) => b.date === day) : [];
+    const sched = round2(blocks.filter((b) => !b.session_id && !gpBlockEdu(b)).reduce((t, b) => t + gpLen(b), 0));
+    const study = round2(blocks.filter((b) => !b.session_id && gpBlockEdu(b)).reduce((t, b) => t + gpLen(b), 0));
+    const off = !past && showMine && !gpMain(day) && !gpBumpWindow(day);
+    const projs = projOn(day);
+    const logged = people.map((who) => [who, round2(logsOn(who, day).reduce((t, l) => t + (Number(l.actual_hours) || 0), 0))]).filter(([, h]) => h > 0);
+    const busyTip = busy.map((b) => `Busy ${clock(b.start)} to ${clock(b.end)}${b.source ? ` (${String(b.source).replace(/^Meeting: /, '')})` : ''}`).join('\n');
+    return el('button', { type: 'button', class: `month-day${inMonth ? '' : ' other'}${past ? ' past' : ''}${day === today ? ' today' : ''}${monthState.day === day ? ' picked' : ''}`,
+      title: busyTip || null, onclick: () => { monthState.day = monthState.day === day ? '' : day; drawMonth(); } },
+      el('span', { class: 'month-num' }, String(Number(day.slice(8)))),
+      projs.length ? el('span', { class: 'month-bands' }, projs.slice(0, 4).map((p) => el('span', { class: 'month-band', style: `background: ${pc(p)}`,
+        title: `${p.display_name}: ${shortDate(toIso(p.start_date))}${toIso(p.end_date) ? ` to ${shortDate(toIso(p.end_date))}` : ''}` }))) : null,
+      ...projs.filter((p) => toIso(p.start_date) === day).map((p) => el('span', { class: 'month-chip kick', style: `color: ${pc(p)}` }, `▶ ${p.project}`)),
+      ...projs.filter((p) => toIso(p.end_date) === day).map((p) => el('span', { class: 'month-chip kick', style: `color: ${pc(p)}` }, `■ ${p.project} ends`)),
+      ...logged.map(([who, h]) => el('span', { class: 'month-chip logged', style: `border-color: ${pColor(who)}` }, `${people.length > 1 ? `${who.slice(0, 1)} ` : ''}${fmtMins(h * 60)}`)),
+      !past && sched ? el('span', { class: 'month-chip sched' }, `Scheduled ${fmtMins(sched * 60)}`) : null,
+      !past && study ? el('span', { class: 'month-chip study' }, `${STUDY_LABEL} ${fmtMins(study * 60)}`) : null,
+      !past && busy.length ? el('span', { class: 'month-chip busy' }, `Busy ${busy.length > 1 ? `×${busy.length}` : clock(busy[0].start)}`) : null,
+      off ? el('span', { class: 'month-chip off' }, 'Off') : null);
+  };
+  const detail = () => {
+    const day = monthState.day;
+    if (!day) return el('p', { class: 'field-hint' }, 'Pick a day to see what was logged or what\'s scheduled. Hover a day for its busy times');
+    const wd = monthWeekData(mondayOf(day));
+    const go = (hash) => el('a', { href: hash, onclick: () => $('dialog').close() }, 'Open');
+    const rows = [];
+    for (const who of people) {
+      const sess = sessionsOf(who).filter((s) => s.date === day);
+      sess.forEach((s) => rows.push(el('li', {}, el('strong', {}, `${people.length > 1 ? `${who}: ` : ''}${isStudySession(s) ? `${STUDY_LABEL} session` : 'Session'} ${clock(s.start)}${s.end ? ` to ${clock(s.end)}` : ''}`), ` ${s.hours ? `${s.hours} h` : ''} ${s.timesheet_line || ''} `, go(`#log/${s.session_id}`))));
+      logsOn(who, day).filter((l) => !l.session_id).forEach((l) => rows.push(el('li', {}, el('strong', {}, `${people.length > 1 ? `${who}: ` : ''}${l.source === 'Calendar' ? 'Meeting' : isEduLog(l) ? STUDY_LABEL : 'Task'}`), ` ${[l.ticket_id, l.task].filter(Boolean).join(' ')}, ${fmtMins((Number(l.actual_hours) || 0) * 60)} `, go(`#log/${l.log_id}`))));
+    }
+    if (people.includes(mine)) {
+      wd.blocks.filter((b) => b.date === day && !b.session_id).forEach((b) => rows.push(el('li', {}, el('strong', {}, `${gpBlockEdu(b) ? STUDY_LABEL : 'Scheduled'} ${clock(b.start)} to ${clock(b.end)}`), ` ${b.focus || gpAutoFocus(b)}`)));
+      wd.busy.filter((b) => b.date === day).forEach((b) => rows.push(el('li', { class: 'muted' }, el('strong', {}, `Busy ${clock(b.start)} to ${clock(b.end)}`), b.source ? ` ${b.source}` : '')));
+    }
+    projOn(day).forEach((p) => rows.push(el('li', {}, el('strong', { style: `color: ${pc(p)}` }, p.display_name), ` ${shortDate(toIso(p.start_date))}${toIso(p.end_date) ? ` to ${shortDate(toIso(p.end_date))}` : ''}`)));
+    for (const who of people) { const off = offOf(who, mondayOf(day)); if (off) rows.push(el('li', {}, el('strong', {}, `${who}: time off this week`), ` ${off.hours} h${off.paid ? ', paid' : ''}${off.note ? `, ${off.note}` : ''}`)); }
+    return el('div', { class: 'month-detail' }, el('h3', {}, parseIso(day).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })),
+      rows.length ? el('ul', {}, rows) : el('p', { class: 'field-hint' }, day < today ? 'Nothing logged' : 'Nothing scheduled yet'));
+  };
+  const loading = weeks.some((ws) => (monthState.cache[ws] || {}).loading);
+  const label = parseIso(first).toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  const shift = (n) => { const dt = new Date(y, m - 1 + n, 1); monthState.ym = isoOf(dt).slice(0, 7); monthState.day = ''; drawMonth(); };
+  box.replaceChildren(...[
+    el('div', { class: 'month-head' },
+      el('button', { type: 'button', class: 'secondary nav-btn', 'aria-label': 'Previous month', onclick: () => shift(-1) }, '‹'),
+      el('h2', {}, label),
+      el('button', { type: 'button', class: 'secondary nav-btn', 'aria-label': 'Next month', onclick: () => shift(1) }, '›'),
+      monthState.ym !== today.slice(0, 7) ? el('button', { type: 'button', class: 'link', onclick: () => { monthState.ym = today.slice(0, 7); drawMonth(); } }, 'This month') : null,
+      loading ? el('span', { class: 'field-hint' }, 'Loading your plan…') : null,
+      el('span', { class: 'month-people' }, d.people.map((p) => el('button', { type: 'button', class: 'chip', 'aria-pressed': String(people.includes(p)),
+        style: people.includes(p) ? `border-color: ${pColor(p)}` : null,
+        onclick: () => { monthState.people = people.includes(p) ? (people.length > 1 ? people.filter((x) => x !== p) : people) : [...people, p]; drawMonth(); } }, p)))),
+    el('div', { class: 'month-grid' },
+      ...['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((n) => el('span', { class: 'month-dow' }, n)),
+      ...weeks.flatMap((ws) => [...Array(7)].map((_, i) => cell(addDays(ws, i))))),
+    // Weeks with time off, for each person picked
+    (() => {
+      const offs = weeks.flatMap((ws) => people.map((who) => [who, ws, offOf(who, ws)]).filter(([, , x]) => x));
+      return offs.length ? el('p', { class: 'field-hint' }, `Time off: ${offs.map(([who, ws, x]) => `${people.length > 1 ? `${who} ` : ''}week of ${shortDate(ws)} (${x.hours} h${x.note ? `, ${x.note}` : ''})`).join('; ')}`) : null;
+    })(),
+    dated.length ? el('div', { class: 'legend' }, dated.map((p) => el('span', { class: 'legend-item static month-legend' }, el('span', { class: 'month-swatch', style: `background: ${pc(p)}` }), p.display_name))) : null,
+    people.length > 1 ? el('p', { class: 'field-hint' }, `Scheduled blocks and busy times are ${mine}'s; everyone picked shows their logged hours, time off and projects`) : null,
+    detail()].filter(Boolean));
+}

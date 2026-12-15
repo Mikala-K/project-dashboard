@@ -2548,7 +2548,8 @@ function renderHours() {
     notice,
     el('div', { class: 'panel' },
       el('div', { class: 'projects-head' }, el('h3', {}, 'This week'),
-        self ? el('button', { type: 'button', class: 'link', onclick: () => openHoursSetup() }, 'Preferences') : null),
+        el('span', {}, el('button', { type: 'button', class: 'link', onclick: () => openMonth() }, '📅 Month'),
+          self ? el('button', { type: 'button', class: 'link month-btn', onclick: () => openHoursSetup() }, 'Preferences') : null)),
       set.notes ? el('p', { class: 'field-hint' }, set.notes) : null,
       w.total || capped ? bar : null,
       planLine,
@@ -2638,24 +2639,27 @@ function openTypeBreakdown(type, ws, person = state.data.user.name) {
 // Preferences: weekly target (or no cap), framework percent ranges, and work windows for the game planner
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 // The weekly target notes: a little encouragement (or a gentle warning) as the number climbs. Workshop freely
-const WEEK_MAX = 112; // 168 hours in a week minus 8 hours of sleep a night
+const WEEK_MAX = 100; // a clean ceiling: 168 hours minus sleep, and then some for being a human
+// [lowest total, note when it's all work, note with non-work time factored in (null: same note)]
 const TARGET_NOTES = [
-  [WEEK_MAX, () => `Capped at ${WEEK_MAX}: that's every waking hour of the week with 8 hours of sleep a night. Technically possible, wildly unwise`],
-  [70, () => 'Approaching burnout territory. Save some space for self-care, and please be kind to yourself'],
-  [61, (mixed) => (mixed ? 'Busy but balanced. Keep an eye on rest' : 'Okay, high achiever, leave yourself some time to regenerate')],
-  [51, (mixed) => (mixed ? 'Busy but balanced' : 'Pedal to the metal, boss')],
-  [41, (mixed) => (mixed ? 'Busy but balanced' : 'Okay, ambitious. I see you')],
-  [40, () => 'A solid work week'],
+  [WEEK_MAX, 'Technically possible, wildly unwise. Probably time to outsource', null],
+  [81, 'Approaching burnout territory! Save some space for self-care, and please be kind to yourself', null],
+  [61, 'Okay, high achiever, leave yourself some time to regenerate', 'Busy but balanced, leave time for rest'],
+  [51, 'Pedal to the metal, boss', 'Busy but balanced'],
+  [41, 'Okay, ambitious. I see you', 'Busy but balanced'],
+  [30, 'A solid work week', null],
+  [10, 'Solid contribution', null],
+  [0.5, "Keepin' it light", null],
 ];
-const ALLOC_KINDS = [['education', 'Education'], ['job', 'Second job'], ['personal', 'Personal projects'], ['other', 'Other']];
+const ALLOC_KINDS = [['education', 'Education'], ['job', 'Additional work'], ['personal', 'Personal projects'], ['other', 'Other']];
 
 function openHoursSetup() {
   const plan = hoursPlan(state.data.user.name) || { target: 40, noCap: false, frameworkPct: FRAMEWORK.map(([l, , lo, hi]) => [l, lo, hi]), windows: DEFAULT_WINDOWS, raw: {} };
   const raw = plan.raw || {};
   const isNew = !hoursPlan(state.data.user.name);
-  // Weekly hours: one target, with non-work time factored in below it. Changes apply from next week on, so every
-  // week before keeps the target it had (the old hours-by-period entries stay behind the scenes for those weeks)
-  const nextWs = addDays(mondayOf(todayIso()), 7);
+  // Weekly hours: one target, with non-work time factored in below it. A change applies to this week and every
+  // week after it until changed again; weeks before keep the targets they had (saved as dated periods)
+  const nextWs = mondayOf(todayIso());
   const cur = weekPlan(plan, nextWs);
   const curPeriod = (Array.isArray(raw.periods) ? raw.periods : []).filter((x) => toIso(x.from) && mondayOf(toIso(x.from)) <= nextWs)
     .sort((a, b) => String(a.from).localeCompare(String(b.from))).pop() || {};
@@ -2672,8 +2676,9 @@ function openHoursSetup() {
     if (total() > WEEK_MAX) targetIn.value = WEEK_MAX;
     const t = total();
     const hit = TARGET_NOTES.find(([min]) => t >= min);
-    const offSoon = Object.entries(raw.time_off || {}).some(([w]) => w >= mondayOf(todayIso()));
-    note.textContent = [hit ? hit[1](factor && allocSum() > 0) : '', offSoon ? 'Time off on the books too: excellent work-life balance' : ''].filter(Boolean).join('. ');
+    const mixed = factor && allocSum() > 0;
+    const offSoon = offs.some((x) => x.week >= mondayOf(todayIso()) && Number(x.hours) > 0);
+    note.textContent = [hit ? (mixed && hit[2]) || hit[1] : '', offSoon ? 'Time off on the books too, brilliant work-life balance!' : ''].filter(Boolean).join('. ');
     note.hidden = !note.textContent;
     const work = round2(Math.max(0, t - allocSum()));
     workLine.textContent = factor && allocSum() ? `Work target: ${work} h a week (${t} h minus ${allocSum()} h of non-work time)` : `All ${t} h count as work`;
@@ -2693,24 +2698,24 @@ function openHoursSetup() {
   };
   const factorBox = el('label', { class: 'switch' }, el('input', { type: 'checkbox', checked: factor || null,
     onchange: (e) => { factor = e.target.checked; if (factor && !allocs.length) allocs.push({ kind: 'education', label: '', hours: 5 }); drawAllocs(); showNote(); } }), 'Factor in non-work time');
-  drawAllocs();
-  showNote();
-
   // Time off: per week, hours and paid or unpaid. It shows hashed gray inside that week's work hours
   const offs = Object.entries(raw.time_off || {}).map(([ws, x]) => ({ week: ws, hours: x.hours, paid: !!x.paid, note: x.note || '' }));
   const offBox = el('div', { class: 'pref-periods' });
   const drawOffs = () => {
     offs.sort((a, b) => String(a.week).localeCompare(String(b.week)));
     offBox.replaceChildren(
+      offs.length ? el('p', { class: 'field-hint' }, 'Hours off in a given week, paid or unpaid. They come out of that week\'s work hours and show hashed gray in the bar') : null,
       ...offs.map((x, i) => el('div', { class: 'pref-period' },
         field('Week of', el('input', { type: 'date', value: x.week || '', onchange: (e) => { x.week = e.target.value ? mondayOf(e.target.value) : ''; drawOffs(); } })),
         field('Hours off', num(x.hours, (v) => { x.hours = v; }, 'Hours off')),
         el('label', { class: 'switch' }, el('input', { type: 'checkbox', checked: x.paid || null, onchange: (e) => { x.paid = e.target.checked; } }), 'Paid'),
         field('Note', el('input', { value: x.note, placeholder: 'Holiday, appointment…', oninput: (e) => { x.note = e.target.value; } })),
-        el('button', { type: 'button', class: 'link', 'aria-label': 'Remove this time off', onclick: () => { offs.splice(i, 1); drawOffs(); } }, 'Remove'))),
-      el('button', { type: 'button', class: 'link', onclick: () => { offs.push({ week: mondayOf(todayIso()), hours: 8, paid: false, note: '' }); drawOffs(); showNote(); } }, '+ Add time off'));
+        el('button', { type: 'button', class: 'link', 'aria-label': 'Remove this time off', onclick: () => { offs.splice(i, 1); drawOffs(); showNote(); } }, 'Remove'))));
   };
   drawOffs();
+  drawAllocs();
+  showNote();
+
 
   // WIPP framework (admins): percent of the weekly hours for each kind of work
   const fwRows = FRAMEWORK.map(([label, , dlo, dhi, hint]) => {
@@ -2780,16 +2785,15 @@ function openHoursSetup() {
       winBox]),
     el('h3', { class: 'end-title' }, 'Weekly hours'),
     el('div', { class: 'row' },
-      field('Weekly target hours', targetIn),
+      field('Weekly target hours', targetIn, '*Applies to current and future weeks until changed'),
       el('label', { class: 'switch' }, el('input', { type: 'checkbox', name: 'no_cap', checked: plan.noCap || null }), 'No weekly cap, just track what I log')),
     note,
-    factorBox,
-    el('p', { class: 'field-hint' }, 'For study time, a second job, personal projects or anything else that shares your week. It comes out of your weekly target, and the rest is your work target. Education shows in peach; a second job or personal time shows hashed gray'),
-    allocBox,
     workLine,
-    el('p', { class: 'field-hint' }, `Changes apply from the week of ${shortDate(nextWs)}. Earlier weeks keep the targets they had`),
-    el('h3', { class: 'end-title' }, 'Time off'),
-    el('p', { class: 'field-hint' }, 'Hours off in a given week, paid or unpaid. They come out of that week\'s work hours and show hashed gray in the bar'),
+    factorBox,
+    el('p', { class: 'field-hint' }, 'For study time, additional work, personal projects or anything else that shares your week. It comes out of your weekly target, and the rest is your work target. Education shows in peach; everything else shows hashed gray'),
+    allocBox,
+    el('div', { class: 'pref-inline-head' }, el('h3', { class: 'end-title' }, 'Time off'),
+      el('button', { type: 'button', class: 'link', onclick: () => { offs.push({ week: mondayOf(todayIso()), hours: 8, paid: false, note: '' }); drawOffs(); showNote(); } }, '+ Add time off')),
     offBox,
     admin ? fold('WIPP framework', [el('p', { class: 'field-hint' }, 'Percent of your weekly work hours for each kind of work. The hours follow your work target'), ...fwRows]) : null,
     el('h3', { class: 'end-title' }, 'Notifications'),
@@ -2802,7 +2806,7 @@ function openHoursSetup() {
     const period = { from: nextWs, total: t, work: round2(Math.max(0, t - sum(['education', 'job', 'personal', 'other']))), education: sum(['education']),
       external: sum(['job', 'personal', 'other']), external_label: outside.map((x) => x.label || ALLOC_KINDS.find(([k]) => k === x.kind)[1]).join(', '),
       allocations: rows.map((x) => ({ kind: x.kind, label: x.label || '', hours: Number(x.hours) })) };
-    // Weeks before next week keep their periods; anything planned further ahead is replaced by this setting
+    // Weeks before this one keep their periods; this week's and anything further ahead is replaced by this setting
     const past = (Array.isArray(raw.periods) ? raw.periods : []).filter((x) => toIso(x.from) && mondayOf(toIso(x.from)) < nextWs);
     const windows = wins.map((w) => ({ main: w.main, extra: w.flexible ? w.extra : ['', ''], order: Number(w.order) || 0, flexible: !!w.flexible }));
     const hours_plan = {
@@ -2871,6 +2875,8 @@ function renderWeekStrip(view) {
             .map(([t, x]) => el('div', { class: 'pace-seg', 'data-type': t, style: `flex: ${x} 1 0`, title: `${t}: ${round2(x)} h` }))))),
     el('div', { class: 'week-num' }, `${worked}`, el('small', {}, available ? `of ${available} h` : 'h logged'),
       showEdu ? el('small', { class: 'week-edu' }, `Education ${w.edu} of ${set.education} h`) : null)));
+  // Month at a glance, from the dashboard too
+  box.append(el('div', { class: 'week-strip-month' }, el('button', { type: 'button', class: 'link', onclick: () => openMonth() }, '📅 Month view')));
 }
 
 function sessionList(list) {
