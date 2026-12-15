@@ -100,6 +100,13 @@ const isSecondary = (p) => clientOf(p).relationship === 'Internal';
 const isEdu = (p) => clientOf(p).relationship === 'Education';
 const isEduTicket = (t) => !!t && isEdu(projectOf(t.project) || {});
 const isEduLog = (l) => isEdu(projectOf(l.project) || (clientById(l.project) ? { client: l.project } : {}));
+// What education time is called on the page (Log, game plan, close-out). One word to change if it becomes "Learning"
+const STUDY_LABEL = 'Study';
+// A study session: everything logged in it belongs to an education project. Study and work sessions never mix
+function isStudySession(s) {
+  const rows = state.data.log.filter((l) => l.session_id === s.session_id && !['Calendar', 'Removed'].includes(l.source));
+  return rows.length > 0 && rows.every(isEduLog);
+}
 // Work only: hides education on the Dashboard and Planning tabs, remembered in this browser
 function workOnly() {
   if (state.workOnly === undefined) { try { state.workOnly = localStorage.getItem('pd_work_only') === 'yes'; } catch (e) { state.workOnly = false; } }
@@ -775,7 +782,7 @@ function logItem(l, showProject) {
       el('strong', {}, l.source === 'Calendar' ? `MEETING: ${l.task}` : [l.ticket_id, l.task].filter(Boolean).join(' ') + (l.source === 'Partial' ? ' (progress)' : '')),
       el('span', {}, [l.completed_at, l.completed_by, l.actual_hours ? `${l.actual_hours} h` : ''].filter(Boolean).join(', '))),
     el('div', { class: 'type-chips' },
-      el('span', { class: 'type-chip', 'data-type': typeOf(l) }, typeOf(l)),
+      isEduLog(l) && l.source !== 'Calendar' ? el('span', { class: 'type-chip study' }, STUDY_LABEL) : el('span', { class: 'type-chip', 'data-type': typeOf(l) }, typeOf(l)),
       l.source === 'Calendar' || l.source === 'Extra' ? el('span', { class: 'type-chip' }, l.source === 'Calendar' ? 'From calendar' : 'Session extra') : null),
     showProject ? el('p', { class: 'log-project' }, projectName(l.project)) : null,
     l.what_was_done ? el('p', { class: 'log-summary' }, l.what_was_done) : null,
@@ -810,15 +817,16 @@ function sessionGroup(s, entries, isLive) {
   state.openSessions = state.openSessions || new Set();
   const covered = buildRecap(entries.filter((l) => !/^misc\b/i.test(String(l.task || '')))
     .map((l) => ({ task: l.source === 'Calendar' ? `MEETING: ${l.task}` : [l.ticket_id, l.task].filter(Boolean).join(' '), project: l.project, hours: Number(l.actual_hours) || 0 })));
-  const box = el('details', { class: `session-group${isLive ? ' live' : ''}`, id: `log-${s.session_id}`, open: state.openSessions.has(s.session_id) || null },
+  const study = !isLive && isStudySession(s);
+  const box = el('details', { class: `session-group${isLive ? ' live' : ''}${study ? ' study' : ''}`, id: `log-${s.session_id}`, open: state.openSessions.has(s.session_id) || null },
     el('summary', { class: 'log-head' },
-      el('strong', {}, `Session, ${parseIso(s.date) ? parseIso(s.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : s.date}`),
+      el('strong', {}, `${study ? `${STUDY_LABEL} session` : 'Session'}, ${parseIso(s.date) ? parseIso(s.date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : s.date}`),
       el('span', {}, [when, `${hours} h`, plural(entries.length, 'entry'), s.status === 'Needs review' ? 'needs review' : ''].filter(Boolean).join(', '))),
     projects.length ? el('div', { class: 'type-chips' }, projects.map((p) => el('span', { class: 'type-chip' }, projectName(p)))) : null,
     // Session summary: her own recap, then everything covered in the session by project
     ownRecap(s.recap) || covered ? el('div', { class: 'session-summary' },
       ownRecap(s.recap) ? el('p', { class: 'recap' }, s.recap) : null,
-      covered ? el('div', {}, el('span', { class: 'field-label' }, 'Covered in this session'), el('ul', { class: 'covered' }, covered.split('\n').map((line) => el('li', {}, line)))) : null) : null,
+      covered ? el('div', {}, el('span', { class: 'field-label' }, study ? 'Covered in this study session' : 'Covered in this session'), el('ul', { class: 'covered' }, covered.split('\n').map((line) => el('li', {}, line)))) : null) : null,
     el('div', { class: 'card-actions' },
       s.timesheet_line ? copyButton(() => s.timesheet_line, 'Copy timesheet snippet') : null,
       isLive ? el('button', { type: 'button', class: 'link', onclick: () => openEndSession(s) }, 'End session')
@@ -833,12 +841,13 @@ function sessionGroup(s, entries, isLive) {
 function looseGroup(l) {
   state.openSessions = state.openSessions || new Set();
   const meeting = l.source === 'Calendar';
+  const study = !meeting && isEduLog(l);
   const at = stampOf(l.completed_at);
   const day = parseIso(at.slice(0, 10));
   const title = meeting ? `MEETING: ${l.task}` : [l.ticket_id, l.task].filter(Boolean).join(' ');
-  const box = el('details', { class: 'session-group loose', id: `log-${l.log_id}`, open: state.openSessions.has(l.log_id) || null },
+  const box = el('details', { class: `session-group loose${study ? ' study' : ''}`, id: `log-${l.log_id}`, open: state.openSessions.has(l.log_id) || null },
     el('summary', { class: 'log-head' },
-      el('strong', {}, `${meeting ? 'Meeting' : 'Task'}, ${day ? day.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : l.completed_at}`),
+      el('strong', {}, `${meeting ? 'Meeting' : study ? STUDY_LABEL : 'Task'}, ${day ? day.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : l.completed_at}`),
       el('span', {}, [title, at ? clock(at.slice(11)) : '', l.actual_hours !== '' && l.actual_hours !== undefined ? `${l.actual_hours} h` : ''].filter(Boolean).join(', '))),
     el('ol', { class: 'log-list nested' }, logItem(l, true)));
   box.addEventListener('toggle', () => { if (box.open) state.openSessions.add(l.log_id); else state.openSessions.delete(l.log_id); });
@@ -1602,8 +1611,23 @@ function buildDetailedRecap(items, notes = []) {
 // opts.block: the plan block it belongs to; opts.project: default project for Misc
 function openEndSession(s, isReview = false, opts = {}) {
   const d = state.data;
-  const base = opts.entries || sessionLog(s);
-  const loose = s.date ? sameDayLoose(s, base) : [];
+  // Work or study: a session is one or the other, and only offers tasks, check-offs, blocks and projects of its kind.
+  // It comes from the pick at the top, else what's already logged in it, else the planned block it lines up with
+  const rawBase = opts.entries || sessionLog(s);
+  const logged = rawBase.filter((l) => l.session_id && l.source !== 'Calendar');
+  const overlapBlock = (() => {
+    const list = typeof gpOpenBlocksOn === 'function' ? gpOpenBlocksOn(s.date || todayIso()) : null;
+    if (!list || !s.start) return null;
+    const a = hmToMin(String(s.start).slice(0, 5)); const b = s.end ? hmToMin(String(s.end).slice(0, 5)) : hmToMin(nowHM());
+    return list.find((x) => hmToMin(x.start) < Math.max(b, a + 1) && (x.end === '24:00' ? 1440 : hmToMin(x.end)) > a) || null;
+  })();
+  const study = opts.kind ? opts.kind === 'study'
+    : logged.length ? logged.every(isEduLog)
+    : opts.block ? gpBlockEdu(opts.block) : overlapBlock ? gpBlockEdu(overlapBlock) : false;
+  const kindOk = (l) => l.source === 'Calendar' || isEduLog(l) === study;
+  // Rows already saved in this session stay; anything else of the other kind isn't offered
+  const base = rawBase.filter((l) => l.session_id === s.session_id && s.session_id ? true : kindOk(l));
+  const loose = s.date ? sameDayLoose(s, base).filter(kindOk) : [];
   const entries = [...base, ...loose];
   const optional = new Set([...(opts.optional || []), ...loose.map((l) => l.log_id)]);
   const fromBlock = !!opts.entries;
@@ -1613,7 +1637,9 @@ function openEndSession(s, isReview = false, opts = {}) {
   const extras = entries.filter((l) => (l.source === 'Extra' || l.source === 'Calendar') && !isMisc(l));
   const miscOld = entries.find((l) => l.source === 'Extra' && isMisc(l));
   const removed = [];
-  const projOpts = [['', 'Choose a project'], ...sortProjects([...d.projects].filter((p) => !CLOSED.includes(p.status))).map((p) => [p.project_id, p.display_name])];
+  const kindProjects = sortProjects([...d.projects].filter((p) => !CLOSED.includes(p.status) && isEdu(p) === study));
+  const projOpts = [['', 'Choose a project'], ...kindProjects.map((p) => [p.project_id, p.display_name])];
+  const defaultProject = study ? ((kindProjects[0] || {}).project_id || '') : 'P-007';
   // "Project default" says which type that is, e.g. Project default (Personal)
   const typeOptsFor = (pid) => [['', `Project default (${(projectOf(pid) || {}).time_type || 'Billable'})`], ...TIME_TYPES.map((x) => [x, x])];
   const live = !isReview && (s.status === 'Open' || s.status === 'Paused');
@@ -1639,8 +1665,8 @@ function openEndSession(s, isReview = false, opts = {}) {
   )) : [el('p', { class: 'meter-empty' }, picking ? 'No tasks were checked off in this block, and nothing else that day is waiting for a session.' : 'No tasks checked off during this session yet.')]);
 
   const extraRow = (x = {}, misc = false) => {
-    const projSel = select('', projOpts, x.project || 'P-007');
-    const typeSel = select('', typeOptsFor(x.project || 'P-007'), x.time_type || '');
+    const projSel = select('', projOpts, x.project || defaultProject);
+    const typeSel = select('', typeOptsFor(x.project || defaultProject), x.time_type || '');
     projSel.setAttribute('data-k', 'project');
     typeSel.setAttribute('data-k', 'time_type');
     projSel.addEventListener('change', () => { typeSel.options[0].textContent = typeOptsFor(projSel.value)[0][1]; });
@@ -1663,7 +1689,8 @@ function openEndSession(s, isReview = false, opts = {}) {
   // Misc soaks up whatever the tasks and extras don't cover, until you change it yourself
   const taskMinsByProject = {};
   tasks.forEach((l) => { taskMinsByProject[l.project] = (taskMinsByProject[l.project] || 0) + (Number(l.actual_hours) || 0); });
-  const topProject = opts.project || Object.keys(taskMinsByProject).sort((a, b) => taskMinsByProject[b] - taskMinsByProject[a])[0] || 'P-007';
+  const topProject = (opts.project && isEdu(projectOf(opts.project) || {}) === study ? opts.project : '')
+    || Object.keys(taskMinsByProject).sort((a, b) => taskMinsByProject[b] - taskMinsByProject[a])[0] || defaultProject;
   const miscRow = extraRow(miscOld || { project: topProject }, true);
   const miscStepper = miscRow.querySelector('.stepper');
   let miscTouched = !!miscOld;
@@ -1756,16 +1783,18 @@ function openEndSession(s, isReview = false, opts = {}) {
   let chose = !!opts.block;
   let planConfirmed = false;
   const dateOf = () => (planBox.closest('form') ? planBox.closest('form').elements.date.value : s.date) || s.date || todayIso();
+  // Only blocks of this session's kind: a work session never links to a study block, and the other way around
+  const kindBlocks = (day) => { const l = typeof gpOpenBlocksOn === 'function' ? gpOpenBlocksOn(day) : null; return l && l.filter((x) => gpBlockEdu(x) === study); };
   const linkedBlock = () => {
     if (chose) return pickedBlock;
-    const list = typeof gpOpenBlocksOn === 'function' ? gpOpenBlocksOn(dateOf()) : null;
+    const list = kindBlocks(dateOf());
     if (!list) return null;
     const a = hmToMin(startIn.value); const b = hmToMin(endIn.value);
     return list.find((x) => hmToMin(x.start) < b && (x.end === '24:00' ? 1440 : hmToMin(x.end)) > a) || null;
   };
   const drawPlan = () => {
     if (isReview) { planBox.replaceChildren(); return; }
-    const list = typeof gpOpenBlocksOn === 'function' ? gpOpenBlocksOn(dateOf()) : null;
+    const list = kindBlocks(dateOf());
     const blk = linkedBlock();
     planConfirmed = false; planWarn.hidden = true;
     if (blk) {
@@ -1792,7 +1821,7 @@ function openEndSession(s, isReview = false, opts = {}) {
   // Open tasks from the plan: the ones planned in this session's block, then leftovers from earlier blocks.
   // Each can be left open, checked off now, or logged as progress (worked on, not finished: Split)
   const firstBlock = opts.block || (() => {
-    const list = typeof gpOpenBlocksOn === 'function' ? gpOpenBlocksOn(s.date || todayIso()) : null;
+    const list = kindBlocks(s.date || todayIso());
     if (!list || !s.start) return null;
     const a = hmToMin(String(s.start).slice(0, 5)); const b = s.end ? hmToMin(String(s.end).slice(0, 5)) : hmToMin(nowHM());
     return list.find((x) => hmToMin(x.start) < Math.max(b, a + 1) && (x.end === '24:00' ? 1440 : hmToMin(x.end)) > a) || null;
@@ -1800,7 +1829,8 @@ function openEndSession(s, isReview = false, opts = {}) {
   const haveTask = new Set(tasks.map((l) => l.ticket_id));
   const hereOpen = isReview || !firstBlock ? [] : gpIds(firstBlock).map(gpTicket)
     .filter((t) => t && t.status !== 'Done' && !gpDoneLog(t.ticket_id, firstBlock) && !haveTask.has(t.ticket_id)).map((t) => ({ t, date: firstBlock.date, here: true }));
-  const stale = [...hereOpen, ...(isReview ? [] : staleOpenTasks(s).filter((x) => !hereOpen.some((h) => h.t.ticket_id === x.t.ticket_id)))];
+  const stale = [...hereOpen, ...(isReview ? [] : staleOpenTasks(s).filter((x) => !hereOpen.some((h) => h.t.ticket_id === x.t.ticket_id)))]
+    .filter((x) => isEduTicket(x.t) === study);
   const planRow = ({ t, date, here }) => {
     const id = t.ticket_id;
     const need = el('div', { class: 'field', hidden: true }, el('span', { class: 'field-label' }, 'Time still needed'), timeStepper(`sn_${id}`, typeof gpEst === 'function' ? gpEst(t) : 0.5));
@@ -1827,7 +1857,21 @@ function openEndSession(s, isReview = false, opts = {}) {
   }) : []);
   if (staleBox) staleBox.addEventListener('click', () => setTimeout(update, 0));
 
-  showDialog(isReview ? `Review session ${shortDate(s.date)}` : fromBlock ? `Log session ${shortDate(s.date)}` : 'End session', [
+  // Switching between work and study reopens the close-out with this kind's tasks, keeping the date and times
+  const kindPick = el('div', { class: 'kind-pick' }, el('span', { class: 'field-label' }, 'This was'),
+    ...[['work', 'Work'], ['study', STUDY_LABEL]].map(([k, label]) => el('button', { type: 'button', class: 'chip', 'aria-pressed': String((k === 'study') === study),
+      onclick: () => {
+        if ((k === 'study') === study) return;
+        const form = kindPick.closest('form');
+        const again = { ...s, date: form ? form.elements.date.value : s.date, start: startIn.value, end: endIn.value, break_minutes: brkIn.value };
+        $('dialog').close();
+        openEndSession(again, isReview, { ...opts, kind: k, entries: opts.entries });
+      } }, label)),
+    el('span', { class: 'field-hint' }, study ? 'Only education tasks and projects show here, and it logs as a study session, apart from work hours'
+      : 'Only work tasks and projects show here. Education is logged in its own study session'));
+  const sKind = study ? `${STUDY_LABEL.toLowerCase()} session` : 'session';
+  showDialog(isReview ? `Review ${sKind} ${shortDate(s.date)}` : fromBlock ? `Log ${sKind} ${shortDate(s.date)}` : `End ${sKind}`, [
+    kindPick,
     el('div', { class: 'row' },
       field('Date', el('input', { name: 'date', type: 'date', value: s.date || todayIso() })),
       field('Start', startIn), field('End', endIn)),

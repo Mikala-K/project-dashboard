@@ -461,6 +461,16 @@ a.link { text-decoration: none; }
 .week-edu { display: block; color: #f2a68a; font-size: 12px; margin-top: 2px; }
 .gp-block.edu { border-left: 3px solid #f2a68a; background: rgba(242, 166, 138, 0.08); }
 .gp-chip.edu { box-shadow: inset 3px 0 0 #f2a68a; }
+/* Study (education) in the Log and the game plan: same soft peach as education everywhere else */
+.session-group.study { border-left-color: #f2a68a; }
+.session-group.study > .log-head strong { color: #f2a68a; }
+.type-chip.study { background: rgba(242, 166, 138, 0.18); color: #f2a68a; border-color: rgba(242, 166, 138, 0.45); }
+.gp-block.done.edu { border-left: 3px solid #f2a68a; background: rgba(242, 166, 138, 0.1); }
+.gp-oneoff.edu, .gp-session.edu { background: rgba(242, 166, 138, 0.12); border-left-color: #f2a68a; }
+.gp-oneoff.edu:hover { background: rgba(242, 166, 138, 0.2); }
+.kind-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 4px; }
+.kind-pick .chip[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+.kind-pick .field-hint { flex-basis: 100%; }
 .work-only { margin-left: auto; font-size: 13px; color: var(--ink-soft); white-space: nowrap; }
 #client-chips .work-only { margin-left: 12px; align-self: center; }
 .pref-periods { display: grid; gap: 8px; }

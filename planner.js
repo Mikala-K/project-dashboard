@@ -257,10 +257,54 @@ function gpPlannedAhead(ws) {
 }
 // Scheduled hours that aren't in the Log yet: every block not locked in as a session (past ones too, until
 // they're logged) plus meetings that haven't happened (finished meetings are already in the Log)
-// Education blocks: every task in the block belongs to an education project (WGU)
+// Study blocks (education: WGU and any future learning project) and work blocks never mix. A block is study when
+// it's locked to a study session, when its tasks are education tasks (by estimate, if a block was ever mixed), or
+// when it's an empty block named "Study"
 function gpBlockEdu(b) {
+  if (b.session_id) {
+    const s = mySessions().find((x) => x.session_id === b.session_id);
+    return !!s && isStudySession(s);
+  }
   const items = gpIds(b).map((id) => gpTicket(id) || state.data.log.find((l) => l.log_id === id || l.ticket_id === id)).filter(Boolean);
-  return items.length > 0 && items.every((x) => isEdu(projectOf(x.project) || {}));
+  if (!items.length) return /^study\b/i.test(String(b.focus || ''));
+  const w = (x) => (x.log_id ? Number(x.actual_hours) || 0.25 : gpEst(x)); // Log rows count their time, tasks their estimate
+  const edu = items.filter((x) => isEdu(projectOf(x.project) || {})).reduce((t, x) => t + w(x), 0);
+  const work = items.filter((x) => !isEdu(projectOf(x.project) || {})).reduce((t, x) => t + w(x), 0);
+  return edu > work;
+}
+// A task only goes in a block of its own kind: education tasks in study blocks, everything else in work blocks
+const gpKindFits = (b, t) => !t || gpBlockEdu(b) === isEduTicket(t);
+// Study and work never share a block. A block holding both splits in place: the study tasks get their own block at
+// its start (sized to their estimates), and the work keeps the rest of the time. If it's too short to split, the
+// smaller kind moves on to the next block of its own kind (or back to Tasks to place). Sessions and past blocks stay
+function gpSplitKinds(ws) {
+  const g = gpState(ws);
+  const today = todayIso();
+  let changed = 0;
+  for (const b of [...g.blocks]) {
+    if (b.session_id || b.date < today) continue;
+    const open = gpIds(b).filter((id) => gpTicket(id) && !gpDoneLog(id, b));
+    const edu = open.filter((id) => isEduTicket(gpTicket(id)));
+    const work = open.filter((id) => !isEduTicket(gpTicket(id)));
+    if (!edu.length || !work.length) continue;
+    const eduMins = Math.ceil((edu.reduce((t, id) => t + gpEst(gpTicket(id)), 0) * 60) / 30) * 30;
+    const s0 = gpMin(b.start); const e0 = gpMin(b.end);
+    const cut = Math.min(s0 + eduMins, e0 - 30);
+    if (cut - s0 >= 30 && !(b.date === today && s0 < gpExactNow())) {
+      g.blocks.push({ date: b.date, start: b.start, end: gpHM(cut), task_ids: edu.join(', '), status: 'planned' });
+      b.start = gpHM(cut);
+      delete b.base_end;
+      b.task_ids = gpIds(b).filter((id) => !edu.includes(id)).join(', ');
+    } else {
+      const study = gpBlockEdu(b);
+      const out = study ? work : edu;
+      b.task_ids = gpIds(b).filter((id) => !out.includes(id)).join(', ');
+      gpReflow(ws, out, gpKey(b));
+    }
+    changed++;
+  }
+  if (changed) gpSort(g);
+  return changed;
 }
 // kind 'edu' counts education blocks only; otherwise work blocks and meetings
 function gpPlannedOpen(ws, kind) {
@@ -290,19 +334,24 @@ function gpDayScheduled(ws, day) {
   if (!g || !g.loaded) return null;
   return round2(g.blocks.filter((b) => b.date === day && !(workOnly() && gpBlockEdu(b))).reduce((s, b) => s + gpHours(b), 0)
     + gpDayMeetHours(ws, day)
-    + gpLooseOn(ws, day).reduce((s, l) => s + (Number(l.actual_hours) || 0), 0));
+    + gpLooseOn(ws, day).filter((l) => !(workOnly() && isEduLog(l))).reduce((s, l) => s + (Number(l.actual_hours) || 0), 0));
 }
 // The whole week against the target: every block and session, standalone entries outside a session, and meetings
 // Work and education are counted apart so the work total lines up with the weekly work target
 function gpWeekTotals(ws) {
   const days = [...Array(7)].map((_, i) => addDays(ws, i));
   const g = gpState(ws);
-  const logged = round2(g.blocks.filter((b) => b.session_id).reduce((s, b) => s + gpHours(b), 0));
+  const hrs = (l) => Number(l.actual_hours) || 0;
+  const looseAll = days.flatMap((d) => gpLooseOn(ws, d));
+  const logged = round2(g.blocks.filter((b) => b.session_id && !gpBlockEdu(b)).reduce((s, b) => s + gpHours(b), 0));
   const blocks = round2(g.blocks.filter((b) => !b.session_id && !gpBlockEdu(b)).reduce((s, b) => s + gpLen(b), 0));
-  const edu = round2(g.blocks.filter((b) => !b.session_id && gpBlockEdu(b)).reduce((s, b) => s + gpLen(b), 0));
-  const loose = round2(days.reduce((s, d) => s + gpLooseOn(ws, d).reduce((t, l) => t + (Number(l.actual_hours) || 0), 0), 0));
+  const loose = round2(looseAll.filter((l) => !isEduLog(l)).reduce((t, l) => t + hrs(l), 0));
+  // Education: study sessions and study one-offs already logged, plus study blocks still planned
+  const eduLogged = round2(g.blocks.filter((b) => b.session_id && gpBlockEdu(b)).reduce((s, b) => s + gpHours(b), 0)
+    + looseAll.filter(isEduLog).reduce((t, l) => t + hrs(l), 0));
+  const eduPlanned = round2(g.blocks.filter((b) => !b.session_id && gpBlockEdu(b)).reduce((s, b) => s + gpLen(b), 0));
   const meetings = round2(days.reduce((s, d) => s + gpDayMeetHours(ws, d), 0));
-  return { logged, blocks, edu, loose, meetings, total: round2(logged + blocks + loose + meetings) };
+  return { logged, blocks, edu: round2(eduLogged + eduPlanned), eduLogged, eduPlanned, loose, meetings, total: round2(logged + blocks + loose + meetings) };
 }
 // A block locked to a session counts the session's logged time, since the Log is where hours live: editing the
 // session or any of its Log entries changes the game plan's totals too. Other blocks count their length
@@ -374,8 +423,10 @@ function gpReflow(ws, ids, afterKey) {
   for (const b of later) {
     if (!queue.length) break;
     const doneIds = gpIds(b).filter((id) => /^L-/.test(id) || gpDoneLog(id, b));
-    const all = [...gpIds(b).filter((id) => !doneIds.includes(id)).map(gpTicket).filter(Boolean), ...queue].sort(gpRank);
-    const keep = []; const over = [];
+    const study = gpBlockEdu(b);
+    const other = queue.filter((t) => isEduTicket(t) !== study); // the other kind waits for its own blocks
+    const all = [...gpIds(b).filter((id) => !doneIds.includes(id)).map(gpTicket).filter(Boolean), ...queue.filter((t) => !other.includes(t))].sort(gpRank);
+    const keep = []; const over = [...other];
     let used = doneIds.reduce((s, id) => s + (Number((gpPiece(id) || gpDoneLog(id, b) || {}).actual_hours) || 0), 0);
     for (const t of all) {
       const est = gpEst(t);
@@ -440,7 +491,7 @@ function gpLockSessions(ws) {
     if (g.blocks.some((b) => b.session_id === s.session_id)) continue;
     const ss = gpMin(String(s.start).slice(0, 5)); const se = gpMin(String(s.end).slice(0, 5));
     const day = g.blocks.filter((b) => b.date === s.date && !b.session_id);
-    const b = day.find((x) => gpMin(x.start) < se && gpMin(x.end) > ss);
+    const b = day.find((x) => gpMin(x.start) < se && gpMin(x.end) > ss && gpBlockEdu(x) === isStudySession(s));
     const lockIn = { start: gpHM(ss), end: gpHM(se), session_id: s.session_id, status: 'done', focus: s.timesheet_line || `Session ${s.session_id}`, task_ids: '' };
     if (b) {
       const open = gpIds(b).filter((id) => gpTicket(id));
@@ -464,6 +515,7 @@ function gpLockSessions(ws) {
   }
   changed += gpSyncPartials(ws);
   changed += gpDropFinished(ws);
+  changed += gpSplitKinds(ws);
   changed += gpFit(g);
   if (changed) {
     g.msg = 'Session blocks updated to match the Log.';
@@ -673,12 +725,13 @@ function gpBump(ws, index) {
     || g.blocks.some((x) => x.date === day && gpMin(x.start) < e && gpMin(x.end) > s);
   const room = (x) => gpLen(x) - gpBlockEst(x);
   // Fit `hours` more into a window: grow a block there, or open one; `stretch` lets it run past the window
+  let curEdu = false; // the kind of the task being placed: it only joins blocks of its own kind
   const fit = (day, win, hours, stretch) => {
     if (!win) return null;
     const need = Math.ceil(hours * 2) * 30;
     const lo = Math.max(gpMin(win[0]) - (stretch ? 180 : 0), day === today ? gpNowMin() : 0);
     const hi = stretch ? 1440 : gpMin(win[1]);
-    const inWin = g.blocks.filter((x) => x.date === day && !x.session_id && gpMin(x.start) < gpMin(win[1]) && gpMin(x.end) > gpMin(win[0]));
+    const inWin = g.blocks.filter((x) => x.date === day && !x.session_id && gpMin(x.start) < gpMin(win[1]) && gpMin(x.end) > gpMin(win[0]) && gpBlockEdu(x) === curEdu);
     for (const x of inWin) {
       if (room(x) * 60 >= need) return x;
       const grow = need - Math.max(0, Math.round(room(x) * 60));
@@ -693,6 +746,7 @@ function gpBump(ws, index) {
   const leftOver = [];
   for (const t of tasks) {
     const est = gpEst(t);
+    curEdu = isEduTicket(t);
     const high = gpPri(t) <= 1;
     const order = high
       ? [from, ...days.filter((d) => d > from)] // Medium/High: tonight, then the next days
@@ -702,7 +756,7 @@ function gpBump(ws, index) {
       for (const day of order) {
         if (target) break;
         if (!gpMain(day) && day !== from) continue;
-        const existing = !stretch && g.blocks.find((x) => x.date === day && !x.session_id && room(x) >= est - 0.001 && gpKey(x) > fromKey
+        const existing = !stretch && g.blocks.find((x) => x.date === day && !x.session_id && room(x) >= est - 0.001 && gpKey(x) > fromKey && gpBlockEdu(x) === curEdu
           && !(x.date === today && gpMin(x.end) <= gpExactNow()));
         target = existing || (high ? fit(day, gpBumpWindow(day), est, stretch) || fit(day, gpMain(day), est, stretch)
           : fit(day, gpMain(day), est, stretch) || fit(day, gpBumpWindow(day), est, stretch));
@@ -729,6 +783,13 @@ function gpRemoveTask(ws, id, fromIndex) {
 function gpMove(ws, id, toIndex, beforeId) {
   const g = gpState(ws);
   if (beforeId === id) return;
+  const to = toIndex !== null && toIndex !== undefined ? g.blocks[toIndex] : null;
+  if (to && gpIds(to).length && !gpKindFits(to, gpTicket(id))) {
+    g.sel = null;
+    g.msg = isEduTicket(gpTicket(id)) ? `${id} is study time, so it can't go in a work block. Drop it on an open slot or a study block` : `${id} is work, so it can't go in a study block`;
+    gpRerender(ws);
+    return;
+  }
   gpTake(g, id);
   if (toIndex !== null && toIndex !== undefined && g.blocks[toIndex]) gpInsert(g.blocks[toIndex], id, beforeId);
   g.sel = null;
@@ -865,6 +926,8 @@ function gpEditBlock(ws, index) {
       field('End', el('input', { name: 'end', type: 'time', step: 900, value: b.end, required: true }))),
     field('Focus', el('textarea', { name: 'focus', rows: 2, placeholder: gpAutoFocus(b) }, b.focusCustom ? b.focus : ''),
       'Shows on the calendar block. Leave blank to list its tasks'),
+    !gpIds(b).length && !b.session_id ? el('label', { class: 'switch' }, el('input', { type: 'checkbox', name: 's_study', checked: gpBlockEdu(b) || null }),
+      `${STUDY_LABEL} block: education only, kept apart from work`) : null,
     sessionBox,
     index !== null ? el('button', { type: 'button', class: 'link danger', onclick: () => {
       // Removing a block moves its tasks into the next blocks
@@ -878,6 +941,12 @@ function gpEditBlock(ws, index) {
   ], async (v) => {
     if (gpMin(v.end) <= gpMin(v.start)) throw new Error('End has to be after start');
     const nb = { ...b, date: v.date, start: v.start, end: v.end, focus: v.focus.trim(), focusCustom: !!v.focus.trim() };
+    // An empty study block is marked by its name: "Study", or "Study: <your focus>"
+    if (!gpIds(nb).length && !nb.session_id) {
+      const bare = nb.focus.replace(/^study\b:?\s*/i, '');
+      nb.focus = v.s_study ? (bare ? `${STUDY_LABEL}: ${bare}` : STUDY_LABEL) : bare;
+      nb.focusCustom = !!nb.focus;
+    }
     logAfter = gpPast(nb) && !!v.s_log && !nb.session_id ? nb : null;
     if (index === null) { nb.status = nb.status || 'planned'; g.blocks.push(nb); } else g.blocks[index] = nb;
     if (logAfter) logAfter = nb;
@@ -898,7 +967,8 @@ function gpCloseOutBlock(ws, b) {
   const atMin = (l) => gpMin(stampOf(l.completed_at).slice(11) || '00:00');
   const during = sameDay.filter((l) => atMin(l) >= gpMin(b.start) && atMin(l) <= gpMin(b.end === '24:00' ? '23:59' : b.end));
   const inBlock = [...new Set([...gpIds(b).map((id) => gpPiece(id) || gpDoneLog(id, b)).filter(Boolean), ...during])];
-  const others = sameDay.filter((l) => !inBlock.includes(l));
+  const study = gpBlockEdu(b);
+  const others = sameDay.filter((l) => !inBlock.includes(l) && isEduLog(l) === study);
   const openTask = gpIds(b).map(gpTicket).find(Boolean);
   const project = (inBlock[0] || openTask || {}).project;
   // Your focus text becomes the recap and the timesheet line (with the client in front)
@@ -907,7 +977,7 @@ function gpCloseOutBlock(ws, b) {
   const line = focus && client && !focus.toUpperCase().startsWith(client.toUpperCase()) ? `${client} - ${focus}` : focus;
   openEndSession({ session_id: '', date: b.date, start: b.start, end: b.end === '24:00' ? '23:59' : b.end, status: 'Done', break_minutes: 0,
     recap: focus, timesheet_line: line }, false,
-  { entries: [...inBlock, ...others], optional: others.map((l) => l.log_id), block: b, project });
+  { entries: [...inBlock, ...others], optional: others.map((l) => l.log_id), block: b, project, kind: study ? 'study' : 'work' });
 }
 // Planned blocks on a day that aren't locked to a session yet (for linking a timer session to the plan)
 function gpOpenBlocksOn(date) {
@@ -983,11 +1053,12 @@ function gamePlanPanel(ws) {
     // One-off check-offs outside any session show like meetings and sessions do
     gpLooseOn(ws, day).forEach((l) => {
       const [st, en, mins] = gpLooseSpan(l);
-      items.push({ at: st, node: el('a', { class: 'gp-oneoff', href: `#log/${l.log_id}`, title: l.what_was_done || 'Checked off outside a session' },
-        `${clock(st)} to ${clock(en)}`, el('span', {}, `Done: ${[l.ticket_id, l.task].filter(Boolean).join(' ')}${mins ? `, ${fmtMins(mins)}` : ''}`)) });
+      if (workOnly() && isEduLog(l)) return;
+      items.push({ at: st, node: el('a', { class: `gp-oneoff${isEduLog(l) ? ' edu' : ''}`, href: `#log/${l.log_id}`, title: l.what_was_done || 'Checked off outside a session' },
+        `${clock(st)} to ${clock(en)}`, el('span', {}, `${isEduLog(l) ? `${STUDY_LABEL}: ` : 'Done: '}${[l.ticket_id, l.task].filter(Boolean).join(' ')}${mins ? `, ${fmtMins(mins)}` : ''}`)) });
     });
-    sessions.filter((s) => s.date === day).forEach((s) => items.push({ at: s.start, node: el('a', { class: 'gp-session', href: `#log/${s.session_id}` },
-      `Session ${clock(s.start)}${s.end ? ` to ${clock(s.end)}` : ''}`, el('span', {}, s.hours ? `${s.hours} h worked` : s.status)) }));
+    sessions.filter((s) => s.date === day && !(workOnly() && isStudySession(s))).forEach((s) => items.push({ at: s.start, node: el('a', { class: `gp-session${isStudySession(s) ? ' edu' : ''}`, href: `#log/${s.session_id}` },
+      `${isStudySession(s) ? `${STUDY_LABEL} session` : 'Session'} ${clock(s.start)}${s.end ? ` to ${clock(s.end)}` : ''}`, el('span', {}, s.hours ? `${s.hours} h ${isStudySession(s) ? 'studied' : 'worked'}` : s.status)) }));
     // Open time inside the day's windows: drop a block or a task here
     if (day >= today) {
       [gpMain(day), gpBumpWindow(day)].filter(Boolean).forEach((win) => gpFreeIn(day, win, g).forEach(([s, e]) => {
@@ -1005,8 +1076,8 @@ function gamePlanPanel(ws) {
       if (b.session_id) {
         const got = gpHours(b);
         const span = gpLen(b);
-        items.push({ at: b.start, node: el('div', { class: 'gp-block done' },
-          el('span', { class: 'gp-time' }, `${clock(b.start)} to ${clock(b.end)}`, el('span', {}, `Done, ${fmtMins(got * 60)}`)),
+        items.push({ at: b.start, node: el('div', { class: `gp-block done${edu ? ' edu' : ''}` },
+          el('span', { class: 'gp-time' }, `${clock(b.start)} to ${clock(b.end)}`, el('span', {}, `${edu ? `${STUDY_LABEL}, ` : 'Done, '}${fmtMins(got * 60)}`)),
           Math.abs(got - span) > 0.01 ? el('p', { class: 'gp-fit warn' }, `Logged ${fmtMins(got * 60)} in the Log, the session runs ${fmtMins(span * 60)} (break or uneven Log entries). Edit ${b.session_id} in the Log to line them up`) : null,
           el('p', { class: 'gp-fit' }, b.focus || ''),
           el('a', { class: 'link gp-here', href: `#log/${b.session_id}` }, `Open ${b.session_id} in the Log`)) });
@@ -1071,7 +1142,7 @@ function gamePlanPanel(ws) {
   const box = el('details', { class: 'panel gp-panel', id: 'game-plan', open: open || null },
     el('summary', { class: 'projects-head' }, el('h3', {}, 'Game plan'),
       el('span', { class: `gp-total${target !== null && Math.abs(planned - target) < 0.01 ? ' met' : target !== null && planned > target ? ' over' : ''}` },
-        `${planned} h of ${target !== null ? `${target} h work` : 'work'}${parts.length ? ` (${parts.join(', ')})` : ''}${eduTarget || (wk.edu && !workOnly()) ? `, ${wk.edu} of ${eduTarget} h education` : ''}${g.dirty ? ', not saved yet' : ''}`)),
+        `${planned} h of ${target !== null ? `${target} h work` : 'work'}${parts.length ? ` (${parts.join(', ')})` : ''}${!workOnly() && (eduTarget || wk.edu) ? `, ${wk.edu} of ${eduTarget} h education${wk.eduLogged && wk.eduPlanned ? ` (${wk.eduLogged} h logged, ${wk.eduPlanned} h planned)` : ''}` : ''}${g.dirty ? ', not saved yet' : ''}`)),
     el('div', { class: 'card-actions gp-actions' },
       !pastWeek ? el('button', { type: 'button', class: 'top-btn solid', disabled: g.loading || null, onclick: () => {
         if (g.blocks.some((b) => b.date >= today && !b.session_id) && !window.confirm('Replace every block that hasn\'t started yet with a fresh plan? Past blocks, the one you\'re in and finished sessions stay as they are.')) return;
