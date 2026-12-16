@@ -1287,7 +1287,7 @@ function openMonth() {
   if (!monthState.people) monthState.people = [state.data.user.name];
   monthState.day = '';
   const dlg = $('dialog');
-  dlg.classList.add('wide');
+  dlg.classList.add('wide', 'xwide');
   dlg.replaceChildren(el('div', { class: 'month-view', id: 'month-view' }));
   dlg.showModal();
   drawMonth();

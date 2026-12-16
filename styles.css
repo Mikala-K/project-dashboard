@@ -595,7 +595,7 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 
 /* Search in the tab bar */
 .tabs { align-items: center; }
-.search { position: relative; margin-left: auto; width: min(320px, 100%); }
+.search { position: relative; margin-left: auto; width: min(320px, 100%); top: -6px; }
 .search input { width: 100%; padding: 7px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--field); color: var(--ink); font: inherit; font-size: 14px; }
 .search input:focus { border-color: var(--link); outline: none; box-shadow: 0 0 0 2px rgba(76,195,224,0.25); }
 .search-results { position: absolute; right: 0; top: calc(100% + 6px); width: min(440px, 90vw); max-height: 60vh; overflow-y: auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-sm); box-shadow: 0 12px 30px rgba(0,0,0,0.45); z-index: 50; padding: 4px; }
@@ -897,3 +897,23 @@ tr[draggable="true"] { cursor: grab; }
 .month-detail li.muted { color: var(--ink-soft); }
 .month-btn { margin-left: 8px; }
 .week-strip-month { display: flex; justify-content: flex-end; margin-top: 6px; }
+
+/* Account settings: one slim card per section, opens on click */
+.set-card { border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--field); }
+.set-card > summary { cursor: pointer; list-style: none; display: flex; align-items: baseline; gap: 12px; padding: 12px 14px; }
+.set-card > summary::-webkit-details-marker { display: none; }
+.set-card > summary::after { content: '▸'; margin-left: auto; color: var(--ink-soft); transition: transform 0.15s; }
+.set-card[open] > summary::after { transform: rotate(90deg); }
+.set-card > summary strong { font-family: var(--font-head); font-weight: 500; font-size: 16px; }
+.set-card > summary:hover { background: rgba(255, 255, 255, 0.03); }
+.set-card-body { padding: 0 14px 14px; display: grid; gap: 10px; }
+.fw-line { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.fw-line strong { min-width: 90px; }
+.fw-num { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-soft); }
+.fw-num input { width: 64px; }
+.pref-fw { display: grid; gap: 2px; }
+.fw-box { display: grid; gap: 10px; }
+.fw-box[hidden] { display: none; }
+.panel.fw-off { opacity: 0.6; padding-top: 12px; padding-bottom: 12px; }
+.month-icon { font-size: 18px; text-decoration: none; }
+.dialog.xwide { width: min(1340px, 98vw); }

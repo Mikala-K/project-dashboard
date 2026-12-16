@@ -2548,8 +2548,8 @@ function renderHours() {
     notice,
     el('div', { class: 'panel' },
       el('div', { class: 'projects-head' }, el('h3', {}, 'This week'),
-        el('span', {}, el('button', { type: 'button', class: 'link', onclick: () => openMonth() }, '📅 Month'),
-          self ? el('button', { type: 'button', class: 'link month-btn', onclick: () => openHoursSetup() }, 'Preferences') : null)),
+        el('span', {}, el('button', { type: 'button', class: 'link month-icon', title: 'Month view', 'aria-label': 'Month view', onclick: () => openMonth() }, '📅'),
+          self ? el('button', { type: 'button', class: 'link month-btn', onclick: () => openHoursSetup('time') }, 'Preferences') : null)),
       set.notes ? el('p', { class: 'field-hint' }, set.notes) : null,
       w.total || capped ? bar : null,
       planLine,
@@ -2558,9 +2558,18 @@ function renderHours() {
         ...segs.filter(([t]) => STATIC_SEGS.includes(t) && t !== 'Education planned').map(([t]) => el('span', { class: 'legend-item static', 'data-type': t }, t === 'Outside job' ? set.externalLabel : t === 'Education open' ? 'Education to plan' : t))),
       dayRow,
       noTimeNote),
-    set.setUp ? el('div', { class: 'panel' },
-      el('div', { class: 'projects-head' }, el('h3', {}, capped ? 'Framework' : 'Where the time went'),
-        self ? el('button', { type: 'button', class: 'link', onclick: () => openHoursSetup() }, 'Preferences') : null),
+    // The WIPP framework can be turned off in Settings; then it's a slim gray row with the switch to turn it back on
+    set.setUp && capped && self && ((hoursPlan(person) || {}).raw || {}).framework_on === false ? el('div', { class: 'panel fw-off' },
+      el('label', { class: 'switch' }, el('input', { type: 'checkbox', onchange: async (e) => {
+        if (!e.target.checked) return;
+        const raw = (hoursPlan(person) || {}).raw || {};
+        status('Saving…');
+        await post('session', { action: 'hours_setup', hours_plan: { ...raw, framework_on: true } });
+        await load(); status('WIPP framework on'); setTimeout(() => status(''), 1500);
+      } }), 'Utilize WIPP framework'))
+    : set.setUp ? el('div', { class: 'panel' },
+      el('div', { class: 'projects-head' }, el('h3', {}, capped ? 'WIPP framework' : 'Where the time went'),
+        self ? el('button', { type: 'button', class: 'link', onclick: () => openHoursSetup(capped ? 'framework' : 'time') }, 'Preferences') : null),
       !capped ? el('p', { class: 'field-hint' }, 'No weekly cap, so this shows how logged time splits up') : null,
       framework) : null,
     el('div', { class: 'panel' },
@@ -2653,7 +2662,8 @@ const TARGET_NOTES = [
 ];
 const ALLOC_KINDS = [['education', 'Education'], ['job', 'Additional work'], ['personal', 'Personal projects'], ['other', 'Other']];
 
-function openHoursSetup() {
+// focus: 'time' opens Availability and Time allocation, 'framework' opens the WIPP framework, and scrolls to it
+function openHoursSetup(focus = '') {
   const plan = hoursPlan(state.data.user.name) || { target: 40, noCap: false, frameworkPct: FRAMEWORK.map(([l, , lo, hi]) => [l, lo, hi]), windows: DEFAULT_WINDOWS, raw: {} };
   const raw = plan.raw || {};
   const isNew = !hoursPlan(state.data.user.name);
@@ -2703,14 +2713,14 @@ function openHoursSetup() {
   const offBox = el('div', { class: 'pref-periods' });
   const drawOffs = () => {
     offs.sort((a, b) => String(a.week).localeCompare(String(b.week)));
-    offBox.replaceChildren(
+    offBox.replaceChildren(...[
       offs.length ? el('p', { class: 'field-hint' }, 'Hours off in a given week, paid or unpaid. They come out of that week\'s work hours and show hashed gray in the bar') : null,
       ...offs.map((x, i) => el('div', { class: 'pref-period' },
         field('Week of', el('input', { type: 'date', value: x.week || '', onchange: (e) => { x.week = e.target.value ? mondayOf(e.target.value) : ''; drawOffs(); } })),
         field('Hours off', num(x.hours, (v) => { x.hours = v; }, 'Hours off')),
         el('label', { class: 'switch' }, el('input', { type: 'checkbox', checked: x.paid || null, onchange: (e) => { x.paid = e.target.checked; } }), 'Paid'),
         field('Note', el('input', { value: x.note, placeholder: 'Holiday, appointment…', oninput: (e) => { x.note = e.target.value; } })),
-        el('button', { type: 'button', class: 'link', 'aria-label': 'Remove this time off', onclick: () => { offs.splice(i, 1); drawOffs(); showNote(); } }, 'Remove'))));
+        el('button', { type: 'button', class: 'link', 'aria-label': 'Remove this time off', onclick: () => { offs.splice(i, 1); drawOffs(); showNote(); } }, 'Remove')))].filter(Boolean));
   };
   drawOffs();
   drawAllocs();
@@ -2726,8 +2736,12 @@ function openHoursSetup() {
     const show = () => { const t = round2(Math.max(0, total() - allocSum())); calc.textContent = `About ${round2((Number(lo.value) || 0) / 100 * t)} to ${round2((Number(hi.value) || 0) / 100 * t)} h a week. ${hint}`; };
     [lo, hi, targetIn].forEach((x) => x.addEventListener('input', show));
     show();
-    return el('div', { class: 'pref-fw' }, el('strong', {}, label), el('div', { class: 'row' }, field('Min %', lo), field('Max %', hi)), calc);
+    return el('div', { class: 'pref-fw' }, el('div', { class: 'fw-line' }, el('strong', {}, label),
+      el('label', { class: 'fw-num' }, 'Min %', lo), el('label', { class: 'fw-num' }, 'Max %', hi)), calc);
   });
+  // Off: no framework on the Planning tab, just a slim row to turn it back on. On by default
+  let fwOn = raw.framework_on !== false;
+  const fwBox = el('div', { class: 'fw-box', hidden: !fwOn || null }, el('p', { class: 'field-hint' }, 'Percent of your weekly work hours for each kind of work. The hours follow your work target'), ...fwRows);
 
   // Availability: when you're available to work, by day. Flexible opens a second window you're willing to flex
   // into (earlier, later or an evening); the game plan fills your available time first and only uses flexible time
@@ -2771,33 +2785,39 @@ function openHoursSetup() {
   const meRow = (state.data.team || []).find((p) => p.name === state.data.user.name) || {};
   const role = String(meRow.role || state.data.user.role || 'member');
   const admin = role.toLowerCase() === 'admin';
-  const fold = (title, kids, open = false) => el('details', { class: 'pref-fold', open: open || null }, el('summary', {}, el('h3', { class: 'end-title' }, title)), ...kids);
-  showDialog('Settings', [
-    el('h3', { class: 'end-title' }, 'Account'),
+  // Each section is a card: a slim row until clicked, then the whole card. They all start closed
+  const opens = new Set(focus === 'time' ? ['availability', 'time'] : focus === 'framework' ? ['time'] : []);
+  const setCard = (key, title, sub, kids) => el('details', { class: 'set-card', 'data-sec': key, open: opens.has(key) || null },
+    el('summary', {}, el('strong', {}, title), sub ? el('span', { class: 'field-hint' }, sub) : null),
+    el('div', { class: 'set-card-body' }, ...kids));
+  const fwCheck = el('label', { class: 'switch', id: 'fw-check' }, el('input', { type: 'checkbox', name: 'fw_on', checked: fwOn || null,
+    onchange: (e) => { fwOn = e.target.checked; fwBox.hidden = !fwOn; } }), 'Utilize WIPP framework');
+  const form = showDialog('Account settings', [
     el('div', { class: 'settings-grid' },
       el('span', { class: 'field-label' }, 'Name'), el('span', {}, state.data.user.name),
       el('span', { class: 'field-label' }, 'Access level'), el('span', {}, admin ? 'Admin: every project, task, plan and Log' : 'Member: your assigned projects and tasks'),
       el('span', { class: 'field-label' }, 'Sign-in'), el('span', {}, 'Private key link. Google sign-in with your WIPP Data account is planned')),
-    el('h3', { class: 'end-title' }, 'Connections'),
-    el('p', { class: 'field-hint' }, 'Coming with the multi-user phase: connect your own Google Calendar (busy times for the game plan), Google Drive (project notes), n8n, and Claude or ChatGPT, each through its own sign-in'),
-    fold('Availability', [
-      el('p', { class: 'field-hint' }, 'When you\'re available to work. The game plan fills your available time first, in the order you pick, and uses flexible time only when that falls short of your target. Busy times on your calendars are always left out. Blocked days get nothing planned, but you can still drag work there'),
+    setCard('connections', 'Connections', 'Coming soon', [
+      el('p', { class: 'field-hint' }, 'Coming with the multi-user phase: connect your own Google Calendar (busy times for the game plan), Google Drive (project notes), n8n, and Claude or ChatGPT, each through its own sign-in')]),
+    setCard('availability', 'Availability', 'When you\'re available to work', [
+      el('p', { class: 'field-hint' }, 'The game plan fills your available time first, in the order you pick, and uses flexible time only when that falls short of your target. Busy times on your calendars are always left out. Blocked days get nothing planned, but you can still drag work there'),
       winBox]),
-    el('h3', { class: 'end-title' }, 'Weekly hours'),
-    el('div', { class: 'row' },
-      field('Weekly target hours', targetIn, '*Applies to current and future weeks until changed'),
-      el('label', { class: 'switch' }, el('input', { type: 'checkbox', name: 'no_cap', checked: plan.noCap || null }), 'No weekly cap, just track what I log')),
-    note,
-    workLine,
-    factorBox,
-    el('p', { class: 'field-hint' }, 'For study time, additional work, personal projects or anything else that shares your week. It comes out of your weekly target, and the rest is your work target. Education shows in peach; everything else shows hashed gray'),
-    allocBox,
-    el('div', { class: 'pref-inline-head' }, el('h3', { class: 'end-title' }, 'Time off'),
-      el('button', { type: 'button', class: 'link', onclick: () => { offs.push({ week: mondayOf(todayIso()), hours: 8, paid: false, note: '' }); drawOffs(); showNote(); } }, '+ Add time off')),
-    offBox,
-    admin ? fold('WIPP framework', [el('p', { class: 'field-hint' }, 'Percent of your weekly work hours for each kind of work. The hours follow your work target'), ...fwRows]) : null,
-    el('h3', { class: 'end-title' }, 'Notifications'),
-    el('p', { class: 'field-hint' }, 'Coming with phone and desktop alerts: new task, completions and notes, blockers cleared, tasks due today'),
+    setCard('time', 'Time allocation', 'Weekly target, non-work time, time off', [
+      el('div', { class: 'row' },
+        field('Weekly target hours', targetIn, '*Applies to current and future weeks until changed'),
+        el('label', { class: 'switch' }, el('input', { type: 'checkbox', name: 'no_cap', checked: plan.noCap || null }), 'No weekly cap, just track what I log')),
+      note,
+      workLine,
+      factorBox,
+      el('p', { class: 'field-hint' }, 'For study time, additional work, personal projects or anything else that shares your week. It comes out of your weekly target, and the rest is your work target. Education shows in peach; everything else shows hashed gray'),
+      allocBox,
+      el('div', { class: 'pref-inline-head' }, el('h3', { class: 'end-title' }, 'Time off'),
+        el('button', { type: 'button', class: 'link', onclick: () => { offs.push({ week: mondayOf(todayIso()), hours: 8, paid: false, note: '' }); drawOffs(); showNote(); } }, '+ Add time off')),
+      offBox,
+      admin ? fwCheck : null,
+      admin ? fwBox : null]),
+    setCard('notifications', 'Notifications', 'Coming soon', [
+      el('p', { class: 'field-hint' }, 'Coming with phone and desktop alerts: new task, completions and notes, blockers cleared, tasks due today')]),
   ], async (v) => {
     const t = Math.min(WEEK_MAX, Number(v.hours_target) || 0);
     const rows = factor ? allocs.filter((x) => Number(x.hours) > 0) : [];
@@ -2811,6 +2831,7 @@ function openHoursSetup() {
     const windows = wins.map((w) => ({ main: w.main, extra: w.flexible ? w.extra : ['', ''], order: Number(w.order) || 0, flexible: !!w.flexible }));
     const hours_plan = {
       ...raw, no_cap: v.no_cap === 'on', same_weekdays: same.wd, same_weekends: same.we,
+      framework_on: admin ? v.fw_on === 'on' : raw.framework_on,
       framework_pct: admin ? FRAMEWORK.map(([label]) => [label, Number(v[`min_${label}`]) || 0, Number(v[`max_${label}`]) || 0]) : (raw.framework_pct || plan.frameworkPct),
       windows,
       periods: [...past, period],
@@ -2820,6 +2841,9 @@ function openHoursSetup() {
     await post('session', { action: 'hours_setup', hours_target: t, hours_plan });
     status('Settings saved');
   }, 'Save settings');
+  // Jump to the part asked for
+  const target = focus === 'framework' ? form.querySelector('#fw-check') : focus === 'time' ? form.querySelector('[data-sec="availability"]') : null;
+  if (target) setTimeout(() => target.scrollIntoView({ block: 'start', behavior: 'smooth' }), 50);
 }
 
 function openWeekEdit(ws, set) {
@@ -3000,7 +3024,7 @@ function dialogX() {
   // Clicks on the dark backdrop land on the dialog itself, outside its box
   dlg.addEventListener('mousedown', (e) => { dlg._downOutside = e.target === dlg && outsideBox(e); });
   dlg.addEventListener('click', (e) => { if (e.target === dlg && dlg._downOutside && outsideBox(e)) dlg.close(); dlg._downOutside = false; });
-  dlg.addEventListener('close', () => dlg.classList.remove('wide'));
+  dlg.addEventListener('close', () => dlg.classList.remove('wide', 'xwide'));
   function outsideBox(e) { const r = dlg.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; }
 }());
 
