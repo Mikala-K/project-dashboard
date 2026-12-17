@@ -135,7 +135,7 @@ const hoursLogged = (id) => Math.round(state.data.log.filter((l) => l.project ==
 function hoursText(p) {
   const used = hoursLogged(p.project_id);
   const alloc = Number(p.allocated_hours) || 0;
-  if (alloc) return `${used} of ${alloc} hours used`;
+  if (alloc) return `${used} of ${alloc} estimated hours used`;
   return used ? `${used} hours logged` : '';
 }
 
@@ -904,6 +904,7 @@ function renderProjectPage(id) {
           ? el('ul', { class: 'links' }, parseLinks(p.links).map((l) => el('li', {}, el('a', { href: l.url, target: '_blank', rel: 'noopener' }, l.name))))
           : el('p', { class: 'meter-empty' }, 'No links yet. Add the project folder and docs with Edit project.')),
     ),
+    typeof workloadProjectPanel === 'function' ? workloadProjectPanel(p) : null,
     el('div', { class: 'panel' },
       el('div', { class: 'projects-head' },
         el('h3', {}, `Tasks${tasks.length ? ` (${taskCounts(id)})` : ''}`),
@@ -1150,8 +1151,8 @@ function looseGroup(l) {
   const title = meeting ? `MEETING: ${l.task}` : [l.ticket_id, l.task].filter(Boolean).join(' ');
   const box = el('details', { class: `session-group loose${study ? ' study' : ''}`, id: `log-${l.log_id}`, open: state.openSessions.has(l.log_id) || null },
     el('summary', { class: 'log-head' },
-      el('strong', {}, `${meeting ? 'Meeting' : study ? STUDY_LABEL : 'Task'}, ${day ? day.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : l.completed_at}`),
-      el('span', {}, [title, at ? clock(at.slice(11)) : '', l.actual_hours !== '' && l.actual_hours !== undefined ? `${l.actual_hours} h` : ''].filter(Boolean).join(', '))),
+      el('strong', {}, `${meeting ? 'Meeting' : study ? STUDY_LABEL : l.source === 'Timesheet' ? 'Timesheet' : 'Task'}, ${day ? day.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : l.completed_at}`),
+      el('span', { class: 'loose-title' }, [title, at && at.slice(11) !== '00:00' ? clock(at.slice(11)) : '', l.actual_hours !== '' && l.actual_hours !== undefined ? `${l.actual_hours} h` : ''].filter(Boolean).join(', '))),
     el('ol', { class: 'log-list nested' }, logItem(l, true)));
   box.addEventListener('toggle', () => { if (box.open) state.openSessions.add(l.log_id); else state.openSessions.delete(l.log_id); });
   return el('li', {}, box);
@@ -1182,24 +1183,54 @@ function renderLog() {
     const shown = entries.filter(match);
     if (state.logProject && !shown.length) continue;
     const at = isLive ? '9999' : `${s.date} ${String(s.end || s.start || '').padStart(5, '0')}`;
-    items.push({ at, node: sessionGroup(s, shown, isLive) });
+    items.push({ at, node: sessionGroup(s, shown, isLive), id: s.session_id, h: isLive ? round2(sessionMinutes(s) / 60) : (Number(s.hours) || 0) });
   }
   for (const l of d.log) {
     if (claimed.has(l.log_id) || !match(l)) continue;
-    items.push({ at: stampOf(l.completed_at), node: looseGroup(l) });
+    items.push({ at: stampOf(l.completed_at), node: looseGroup(l), id: l.log_id, h: Number(l.actual_hours) || 0 });
   }
   items.sort((a, b) => b.at.localeCompare(a.at));
-  // Week headings (Sunday to Saturday) keep the long scroll easy to skim
-  const withWeeks = [];
-  let lastWeek = '';
+  // Grouped by week (Sunday to Saturday). This month's weeks show; this week is open, the rest fold up.
+  // Older weeks wait behind "Show all history", each folded until opened
+  const weeks = [];
   for (const i of items) {
     const day = i.at === '9999' ? todayIso() : i.at.slice(0, 10);
     const wk = toIso(day) ? mondayOf(day) : '';
-    if (wk && wk !== lastWeek) { withWeeks.push(el('li', { class: 'week-head' }, `Week of ${shortDate(wk)}`)); lastWeek = wk; }
-    withWeeks.push(i.node);
+    let g = weeks[weeks.length - 1];
+    if (!g || g.wk !== wk) { g = { wk, items: [] }; weeks.push(g); }
+    g.items.push(i);
   }
-  $('log-list').replaceChildren(items.length ? el('ol', { class: 'log-list' }, withWeeks)
-    : el('p', { class: 'meter-empty' }, 'Checked-off tasks and sessions show up here, newest first.'));
+  const thisWeek = mondayOf(todayIso());
+  const monthStart = `${todayIso().slice(0, 7)}-01`;
+  const recent = (g) => !g.wk || g.wk >= thisWeek || addDays(g.wk, 6) >= monthStart;
+  state.logWeeks = state.logWeeks || {};
+  // A link to one entry opens its week (and the history, if it's older)
+  if (state.focusedLog) {
+    const g = weeks.find((x) => x.items.some((i) => i.id === state.focusedLog));
+    if (g) { state.logWeeks[g.wk] = true; if (!recent(g)) state.logAll = true; }
+  }
+  const weekBox = (g) => {
+    const open = state.logWeeks[g.wk] !== undefined ? state.logWeeks[g.wk] : g.wk === thisWeek;
+    const total = round2(g.items.reduce((t, i) => t + i.h, 0));
+    const box = el('details', { class: 'log-week', open: open || null },
+      el('summary', { class: 'week-head' }, el('span', { class: 'fold-caret', 'aria-hidden': 'true' }, '▸'),
+        g.wk ? `Week of ${shortDate(g.wk)}` : 'No date', el('span', { class: 'week-head-sum' }, `${plural(g.items.length, 'entry')}${total ? `, ${fmtMins(total * 60)}` : ''}`)),
+      el('ol', { class: 'log-list' }, g.items.map((i) => i.node)));
+    box.addEventListener('toggle', () => { state.logWeeks[g.wk] = box.open; });
+    return box;
+  };
+  const shownWeeks = weeks.filter(recent);
+  const older = weeks.filter((g) => !recent(g));
+  if (!items.length) {
+    $('log-list').replaceChildren(el('p', { class: 'meter-empty' }, 'Checked-off tasks and sessions show up here, newest first.'));
+    return;
+  }
+  $('log-list').replaceChildren(...[
+    ...shownWeeks.map(weekBox),
+    older.length ? el('button', { type: 'button', class: 'link log-history-btn', 'aria-expanded': String(!!state.logAll),
+      onclick: () => { state.logAll = !state.logAll; renderLog(); } }, state.logAll ? 'Hide older history' : `Show all history (${plural(older.length, 'more week')})`) : null,
+    ...(state.logAll ? older.map(weekBox) : []),
+  ].filter(Boolean));
 }
 
 // ---------- dialogs ----------
@@ -1551,8 +1582,11 @@ function openProject(p) {
       field('Start date', el('input', { name: 'start_date', type: 'date', value: toIso(x.start_date) })),
       field('End date', el('input', { name: 'end_date', type: 'date', value: toIso(x.end_date) }))),
     el('div', { class: 'row' },
-      field('Allocated hours', el('input', { name: 'allocated_hours', type: 'number', min: 0, step: 0.5, value: x.allocated_hours || '' })),
-      field('Weekly hours', el('input', { name: 'weekly_hours', type: 'number', min: 0, step: 0.5, value: x.weekly_hours || '' }))),
+      field('Estimated hours', el('input', { name: 'allocated_hours', type: 'number', min: 0, step: 0.5, value: x.allocated_hours || '' }), 'The agreed hours. Drives the Workload chart'),
+      field('Weekly hours', el('input', { name: 'weekly_hours', type: 'number', min: 0, step: 0.5, value: x.weekly_hours || '' }), 'Maintenance hours a week, if any')),
+    el('div', { class: 'row' },
+      field('Workload shape', select('wl_shape', WL_SHAPES, projWl(x).shape), 'How the hours ahead spread to the end date'),
+      field('Color', el('input', { name: 'wl_color', type: 'color', value: p ? projColor(x) : WL_COLORS[state.data.projects.length % WL_COLORS.length] }), 'Used in Workload and the month view')),
     field('Notes', el('textarea', { name: 'notes', rows: 2 }, x.notes || '')),
     linkEditor(x.links),
   ], async (v, form) => {
@@ -1566,6 +1600,10 @@ function openProject(p) {
     const members = [...form.querySelectorAll('input[name="m"]:checked')].map((i) => i.value).join(', ');
     const clientContacts = [...form.querySelectorAll('input[name="cc"]:checked')].map((i) => i.value).join(', ');
     delete v.m; delete v.cc;
+    const wl = projWl(x);
+    const color = v.wl_color && (!p || v.wl_color.toLowerCase() !== projColor(x).toLowerCase() || wl.color) ? v.wl_color : '';
+    v.workload = JSON.stringify({ ...(color ? { color } : {}), shape: v.wl_shape || 'even', ...(wl.split ? { split: wl.split } : {}) });
+    delete v.wl_shape; delete v.wl_color;
     await post('project', { ...(p ? { project_id: x.project_id } : {}), ...v, members, client_contacts: clientContacts });
     status(p ? 'Project saved' : 'Project added');
   }, p ? 'Save project' : 'Add project');
@@ -2584,6 +2622,11 @@ function renderHours() {
   // The game plan sits right under "This week" (your own hours only)
   const weekPanel = [...view.querySelectorAll('.panel')].find((p) => (p.querySelector('h3') || {}).textContent === 'This week');
   if (self && weekPanel && typeof gamePlanPanel === 'function') weekPanel.after(gamePlanPanel(ws));
+  // Workload sits below the game plan card
+  if (typeof workloadPanel === 'function' && weekPanel) {
+    const gp = weekPanel.nextElementSibling && self ? weekPanel.nextElementSibling : weekPanel;
+    gp.after(workloadPanel());
+  }
 }
 
 // Click a color in the week bar (or its label): what makes up that time this week, with a quick type switch
@@ -2900,7 +2943,8 @@ function renderWeekStrip(view) {
     el('div', { class: 'week-num' }, `${worked}`, el('small', {}, available ? `of ${available} h` : 'h logged'),
       showEdu ? el('small', { class: 'week-edu' }, `Education ${w.edu} of ${set.education} h`) : null)));
   // Month at a glance, from the dashboard too
-  box.append(el('div', { class: 'week-strip-month' }, el('button', { type: 'button', class: 'link', onclick: () => openMonth() }, '📅 Month view')));
+  box.append(el('div', { class: 'week-strip-month' }, el('button', { type: 'button', class: 'link month-icon', title: 'Month view', 'aria-label': 'Month view', onclick: () => openMonth() }, '📅')));
+  if (typeof workloadStrip === 'function') box.append(workloadStrip());
 }
 
 function sessionList(list) {

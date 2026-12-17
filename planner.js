@@ -1292,7 +1292,7 @@ function gpMeetingPreview(x) {
 // people to overlay their logged hours, time off and projects (scheduled blocks and busy times are your own)
 const MONTH_COLORS = ['#4cc3e0', '#e8b75a', '#b48ef0', '#4fc3a1', '#f0788a', '#7aa2f7', '#f2a68a', '#c3e04c'];
 const PERSON_COLORS = ['#4cc3e0', '#e8b75a', '#b48ef0', '#4fc3a1'];
-const monthState = { ym: '', people: null, cache: {}, day: '' };
+const monthState = { ym: '', people: null, cache: {}, day: '', workload: (() => { try { return localStorage.getItem('wl-month') === '1'; } catch (e) { return false; } })() };
 function openMonth() {
   const today = todayIso();
   if (!monthState.ym) monthState.ym = today.slice(0, 7);
@@ -1339,7 +1339,7 @@ function drawMonth() {
   // Projects with dates, for the people picked (owner or member), not canceled
   const dated = d.projects.filter((p) => toIso(p.start_date) && !['Canceled'].includes(p.status)
     && people.some((who) => split(p.owner).includes(who) || split(p.members).includes(who)));
-  const pc = (p) => MONTH_COLORS[dated.indexOf(p) % MONTH_COLORS.length];
+  const pc = (p) => (typeof projColor === 'function' ? projColor(p) : MONTH_COLORS[dated.indexOf(p) % MONTH_COLORS.length]);
   const projOn = (day) => dated.filter((p) => toIso(p.start_date) <= day && (!toIso(p.end_date) ? toIso(p.start_date) === day : day <= toIso(p.end_date)));
   const logsOn = (who, day) => d.log.filter((l) => l.completed_by === who && logDay(l) === day && l.source !== 'Removed');
   const offOf = (who, ws) => { const hp = hoursPlan(who); const x = hp && (hp.raw.time_off || {})[ws]; return x && Number(x.hours) > 0 ? x : null; };
@@ -1400,12 +1400,15 @@ function drawMonth() {
       el('button', { type: 'button', class: 'secondary nav-btn', 'aria-label': 'Next month', onclick: () => shift(1) }, '›'),
       monthState.ym !== today.slice(0, 7) ? el('button', { type: 'button', class: 'link', onclick: () => { monthState.ym = today.slice(0, 7); drawMonth(); } }, 'This month') : null,
       loading ? el('span', { class: 'field-hint' }, 'Loading your plan…') : null,
+      typeof workloadMonthRow === 'function' ? el('label', { class: 'switch' }, el('input', { type: 'checkbox', checked: monthState.workload || null,
+        onchange: (e) => { monthState.workload = e.target.checked; try { localStorage.setItem('wl-month', e.target.checked ? '1' : '0'); } catch (x) { /* storage off */ } drawMonth(); } }), 'Workload') : null,
       el('span', { class: 'month-people' }, d.people.map((p) => el('button', { type: 'button', class: 'chip', 'aria-pressed': String(people.includes(p)),
         style: people.includes(p) ? `border-color: ${pColor(p)}` : null,
         onclick: () => { monthState.people = people.includes(p) ? (people.length > 1 ? people.filter((x) => x !== p) : people) : [...people, p]; drawMonth(); } }, p)))),
     el('div', { class: 'month-grid' },
       ...['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((n) => el('span', { class: 'month-dow' }, n)),
-      ...weeks.flatMap((ws) => [...Array(7)].map((_, i) => cell(addDays(ws, i))))),
+      ...weeks.flatMap((ws) => [...[...Array(7)].map((_, i) => cell(addDays(ws, i))),
+        monthState.workload && typeof workloadMonthRow === 'function' ? workloadMonthRow(ws, people) : null].filter(Boolean))),
     // Weeks with time off, for each person picked
     (() => {
       const offs = weeks.flatMap((ws) => people.map((who) => [who, ws, offOf(who, ws)]).filter(([, , x]) => x));
