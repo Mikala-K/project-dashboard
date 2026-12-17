@@ -979,6 +979,20 @@ function gpEditEst(ws, t) {
   }, 'Save estimate', () => { if (gpFit(gpState(ws))) gpChanged(ws); });
 }
 
+// A task already checked off (or a progress piece): change how long it took, right from the game plan, before or
+// after its session is closed out. Saves to its Log entry
+function gpEditTaken(ws, l) {
+  const partial = l.source === 'Partial';
+  showDialog(`Time for ${l.ticket_id || l.log_id}`, [
+    el('p', { class: 'form-sub' }, l.task),
+    el('div', { class: 'field' }, el('span', { class: 'field-label' }, partial ? 'Time spent so far' : 'How long it took'), timeStepper('actual_hours', Number(l.actual_hours) || 0)),
+    el('p', { class: 'field-hint' }, l.session_id ? `Saved to its Log entry in ${l.session_id}` : 'Saved to its Log entry; the session close-out picks it up from there'),
+  ], async (v) => {
+    await post('session', { action: 'log_edit', log_id: l.log_id, actual_hours: v.actual_hours });
+    l.actual_hours = Number(v.actual_hours);
+  }, 'Save time', () => { gpFit(gpState(ws)); gpRerender(ws); });
+}
+
 // Tasks checked off this week that aren't in a session yet, closest to the block's day first
 function gpLooseTasks(ws, day) {
   const me = state.data.user.name;
@@ -1185,7 +1199,7 @@ function gamePlanPanel(ws) {
           if (piece) {
             return el('div', { class: 'gp-chip done partial', title: piece.what_was_done || 'Progress logged' },
               el('span', { class: 'gp-chip-main' }, '◐ ', el('strong', {}, piece.ticket_id), ` ${piece.task}`, el('span', { class: 'gp-parent' }, ' (progress)')),
-              el('span', { class: 'gp-est' }, fmtMins((Number(piece.actual_hours) || 0) * 60)));
+              el('button', { type: 'button', class: 'gp-est', title: 'Change the time spent', onclick: () => gpEditTaken(ws, piece) }, fmtMins((Number(piece.actual_hours) || 0) * 60)));
           }
           if (/^L-/.test(id)) return null;
           const l = gpDoneLog(id, b);
@@ -1193,7 +1207,7 @@ function gamePlanPanel(ws) {
           if (t && !l) return gpChip(ws, t, i);
           return l ? el('div', { class: 'gp-chip done', title: l.what_was_done || 'Checked off' },
             el('span', { class: 'gp-chip-main' }, '✓ ', el('strong', {}, id), ` ${l.task}`),
-            el('span', { class: 'gp-est' }, fmtMins((Number(l.actual_hours) || 0) * 60))) : null;
+            el('button', { type: 'button', class: 'gp-est', title: 'Change how long it took', onclick: () => gpEditTaken(ws, l) }, fmtMins((Number(l.actual_hours) || 0) * 60))) : null;
         }).filter(Boolean)),
         g.sel && !gpIds(b).includes(g.sel) ? el('button', { type: 'button', class: 'link gp-here', onclick: () => gpMove(ws, g.sel, i) }, `Move ${g.sel} here`) : null,
         // Bump works on any block this week that isn't a session yet, missed ones from earlier days included
