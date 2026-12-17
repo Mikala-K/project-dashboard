@@ -344,7 +344,7 @@ function gpPlannedOpen(ws, kind) {
   const d = new Date();
   const now = d.getHours() * 60 + d.getMinutes();
   if (kind === 'edu') return round2(g.blocks.filter((b) => !b.session_id && gpBlockEdu(b)).reduce((t, b) => t + gpLen(b), 0));
-  const blocks = g.blocks.filter((b) => !b.session_id && !gpBlockEdu(b)).reduce((t, b) => t + gpLen(b), 0);
+  const blocks = g.blocks.filter((b) => !b.session_id && !gpBlockEdu(b) && b.date >= today).reduce((t, b) => t + gpLen(b), 0);
   const meets = g.busy.filter((x) => gpIsMeeting(x) && (x.date > today || (x.date === today && gpMin(x.end) > now)))
     .reduce((t, x) => t + (gpMin(x.end) - gpMin(x.start)) / 60, 0);
   return round2(blocks + meets);
@@ -374,7 +374,8 @@ function gpWeekTotals(ws) {
   const hrs = (l) => Number(l.actual_hours) || 0;
   const looseAll = days.flatMap((d) => gpLooseOn(ws, d));
   const logged = round2(g.blocks.filter((b) => b.session_id && !gpBlockEdu(b)).reduce((s, b) => s + gpHours(b), 0));
-  const blocks = round2(g.blocks.filter((b) => !b.session_id && !gpBlockEdu(b)).reduce((s, b) => s + gpLen(b), 0));
+  // Planned work still ahead; a block on a past day that never became a session didn't happen, so it's left out
+  const blocks = round2(g.blocks.filter((b) => !b.session_id && !gpBlockEdu(b) && b.date >= todayIso()).reduce((s, b) => s + gpLen(b), 0));
   const loose = round2(looseAll.filter((l) => !isEduLog(l)).reduce((t, l) => t + hrs(l), 0));
   // Education: study sessions and study one-offs already logged, plus study blocks still planned
   const eduLogged = round2(g.blocks.filter((b) => b.session_id && gpBlockEdu(b)).reduce((s, b) => s + gpHours(b), 0)
@@ -682,7 +683,9 @@ function gpGenerate(ws) {
   keep.filter((b) => !b.session_id).forEach(gpSortBlock); // High work back on top in blocks that stay
   const logged = ws <= today ? weekData(ws).total : 0;
   const meetings = gpMeetHours(g, today); // meetings still ahead count toward the week
-  let left = Math.max(0, target - logged - meetings) * 60;
+  // A work block already under way today (not logged yet) counts too, so the plan lands right on the target
+  const underway = round2(keep.filter((b) => b.date === today && !b.session_id && !gpBlockEdu(b)).reduce((t, b) => t + gpLen(b), 0));
+  let left = Math.max(0, target - logged - meetings - underway) * 60;
   // Open time in the windows, in fill order, around whatever is already placed
   const openSegs = () => {
     const out = [];
@@ -699,10 +702,17 @@ function gpGenerate(ws) {
     for (const seg of list) {
       if (mins < 30) break;
       const len = Math.min(seg.e - seg.s, Math.floor(mins / 30) * 30);
-      if (len < 45) continue;
-      made.push({ date: seg.day, start: gpHM(seg.s), end: gpHM(seg.s + len), task_ids: '', status: 'planned', _order: seg.order });
+      if (len < 45 && !(len >= 30 && mins < 45 && !made.some((x) => x._seg.e - gpMin(x.end) >= len))) continue; // the last 30 min can be its own block
+      made.push({ date: seg.day, start: gpHM(seg.s), end: gpHM(seg.s + len), task_ids: '', status: 'planned', _order: seg.order, _seg: seg });
       mins -= len;
     }
+    // A last bit too short for its own block (under 45 min) stretches a block that has free time right after it
+    if (mins >= 30) {
+      const b = made.find((x) => x._seg.e - gpMin(x.end) >= Math.floor(mins / 30) * 30);
+      if (b) { b.end = gpHM(gpMin(b.end) + Math.floor(mins / 30) * 30); mins = 0; }
+    }
+    made.forEach((x) => delete x._seg);
+    carve.left = mins;
     return made;
   };
   // Where each task sits, so sequence steps land after the step before them
@@ -745,6 +755,11 @@ function gpGenerate(ws) {
   }
   g.blocks = keep;
   blocks.sort((a, b) => gpKey(a).localeCompare(gpKey(b)));
+  // Flexible time right next to a regular block joins it, so tasks have one longer stretch instead of two short ones
+  for (let i = blocks.length - 1; i > 0; i--) {
+    const a = blocks[i - 1]; const b = blocks[i];
+    if (a.date === b.date && a.end === b.start) { a.end = b.end; a._order = Math.min(a._order, b._order); blocks.splice(i, 1); }
+  }
 
   // Fill: highest priority first, into fill-first blocks before the others, earliest first, before the due date when possible
   const byOrder = blocks.map((b, i) => i).sort((x, y) => blocks[x]._order - blocks[y]._order || x - y);
@@ -764,31 +779,14 @@ function gpGenerate(ws) {
     placedAt[t.ticket_id] = gpKey(blocks[i]);
     return true;
   });
-  // Flexible days: High and Medium work that didn't fit can stretch those blocks by up to an hour on each side
+  // Work blocks add up to the weekly work target and stop there: anything that doesn't fit (lowest priority, latest
+  // in the week) waits in Tasks to place. Logging, estimates and dragging can move the total; Regenerate trims it back
   const all = [...keep, ...eduUsed, ...blocks];
-  for (const t of leftOver.filter((x) => gpPri(x) <= 1)) {
-    const est = gpEst(t);
-    for (const i of byOrder) {
-      const b = blocks[i];
-      const win = gpMain(b.date);
-      if (!win || !win[3] || gpBumpWindow(b.date)) continue; // days with a flexible window use that instead
-      const need = Math.ceil(Math.max(0, est - room[i]) * 2) * 30;
-      const free = (s, e) => !g.busy.some((x) => x.date === b.date && gpMin(x.start) < e && gpMin(x.end) > s)
-        && !all.some((x) => x !== b && x.date === b.date && gpMin(x.start) < e && gpMin(x.end) > s);
-      const endTo = gpMin(b.end) + need;
-      const startTo = gpMin(b.start) - need;
-      if (endTo <= gpMin(win[1]) + 60 && free(gpMin(b.end), endTo)) b.end = gpHM(endTo);
-      else if (startTo >= gpMin(win[0]) - 60 && free(startTo, gpMin(b.start)) && (b.date !== today || startTo >= gpNowMin())) b.start = gpHM(startTo);
-      else continue;
-      gpInsert(b, t.ticket_id);
-      room[i] = round2(gpLen(b) - gpBlockEst(b));
-      break;
-    }
-  }
   [...blocks, ...eduUsed].forEach((b) => delete b._order);
   g.blocks = all.sort((a, b) => gpKey(a).localeCompare(gpKey(b)));
   const eduH = round2(eduUsed.reduce((s, b) => s + gpLen(b), 0));
-  g.msg = `Planned ${round2(blocks.reduce((s, b) => s + gpLen(b), 0))} h of work blocks${meetings ? ` plus ${meetings} h of meetings` : ''} toward ${round2(Math.max(0, target - logged))} h${eduH ? `, and ${eduH} h of education` : ''}. Drag tasks and blocks around, then push.`;
+  const plannedH = round2(blocks.reduce((s, b) => s + gpLen(b), 0));
+  g.msg = `Planned ${plannedH} h of work blocks${meetings ? ` plus ${meetings} h of meetings` : ''}${logged ? ` on top of ${logged} h logged` : ''}${underway ? ` and ${underway} h under way` : ''}, right up to your ${target} h target${eduH ? `, and ${eduH} h of education` : ''}.${leftOver.length ? ` ${leftOver.length} ${leftOver.length === 1 ? 'task waits' : 'tasks wait'} in Tasks to place.` : ''} Drag tasks and blocks around, then push.`;
   gpChanged(ws);
 }
 
