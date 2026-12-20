@@ -33,7 +33,7 @@ const KEY_STORE = 'pd_key';
 const $ = (id) => document.getElementById(id);
 const state = {
   data: null, client: 'all', showClosed: false, ticketing: false,
-  openCards: new Set(), openTasks: new Set(),
+  openCards: new Set(), openTasks: new Set(), openNotes: new Set(),
   sort: { key: 'priority', dir: 1 }, filter: { project: '', assignee: '', category: '' }, logProject: '',
   // Desktop layout: split (both), next (Up next wide), projects (Up next tucked away)
   layout: 'split', projLayout: 'projects', lastView: 'home', nextFolded: false,
@@ -750,6 +750,20 @@ function statusPicker(p) {
   }, PROJECT_STATUSES.map((s) => el('option', { value: s, selected: s === p.status }, s)));
 }
 
+// Project card description: 3 lines at a glance; a See more button sits on the third line when the text runs longer
+function clampedNote(text, key) {
+  const open = state.openNotes.has(key);
+  const note = el('p', { class: `project-note clamp${open ? ' open' : ''}` }, text);
+  const btn = el('button', { type: 'button', class: 'link see-more', 'aria-expanded': String(open), onclick: () => {
+    if (open) state.openNotes.delete(key); else state.openNotes.add(key);
+    render();
+  } }, open ? 'See less' : 'See more');
+  const wrap = el('div', { class: `note-wrap${open ? ' open' : ''}` }, note, btn);
+  // Only keep the button when the text is actually cut off
+  if (!open) requestAnimationFrame(() => { if (note.isConnected && note.scrollHeight <= note.clientHeight + 1) btn.remove(); });
+  return wrap;
+}
+
 function projectCard(p) {
   const open = state.openCards.has(p.project_id);
   const tasks = tasksOfProject(p.project_id);
@@ -761,7 +775,7 @@ function projectCard(p) {
     el('h3', { class: isEdu(p) ? 'edu-title' : null }, isPreview ? p.display_name : el('a', { href: `#project/${encodeURIComponent(p.project_id)}`, class: 'project-link' }, p.display_name)),
     statusPicker(p),
     el('div', { class: 'project-body' },
-      p.notes ? el('p', { class: 'project-note' }, p.notes) : null,
+      p.notes ? clampedNote(p.notes, p.project_id) : null,
       p.status === 'Maintenance' ? maintenanceRow(p) : meter(p),
       facts.length ? el('div', { class: 'project-facts' }, facts.map((f) => el('span', {}, f))) : null,
       split(p.tools).length ? el('div', { class: 'tags', 'aria-label': 'Tools' }, split(p.tools).map((t) => el('span', { class: 'tag' }, t))) : null,

@@ -182,6 +182,12 @@ button { cursor: pointer; }
 .project-status[data-status="Maintenance"] { background-color: #1b3a3e; }
 .project-body { grid-column: 1 / -1; }
 .project-note { font-size: 14px; color: var(--ink-soft); margin: 2px 0 0; }
+.note-wrap { position: relative; }
+.project-note.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+.project-note.clamp.open { display: block; -webkit-line-clamp: unset; line-clamp: unset; overflow: visible; }
+.see-more { position: absolute; right: 0; bottom: 0; font-size: 14px; line-height: inherit; padding-left: 36px;
+  background: linear-gradient(to right, transparent, var(--panel) 34px); }
+.note-wrap.open .see-more { position: static; padding-left: 0; background: none; }
 .project-facts { font-size: 14px; color: var(--ink-soft); margin-top: 8px; display: flex; gap: 14px; flex-wrap: wrap; }
 .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 .tag { font-size: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 1px 8px; color: var(--ink-soft); }
