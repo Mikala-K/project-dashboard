@@ -117,6 +117,13 @@ function wlForecast(person, byPerson, onlyProject) {
     for (const [who, share] of Object.entries(shares)) {
       if (person && who !== person) continue;
       let left = round2(Math.max(0, share - (used[who] || 0)));
+      // Wrap-up: once every milestone but the last is Done, only the open tasks are still ahead (an unused estimate isn't work)
+      const ms = state.data.milestones.filter((m) => m.project_id === p.project_id);
+      if (ms.length > 1 && ms.slice(0, -1).every((m) => m.status === 'Done')) {
+        const openEst = state.data.tickets.filter((t) => t.project === p.project_id && t.status !== 'Done' && (split(t.assignee)[0] || owner) === who)
+          .reduce((t, x) => t + (Number(x.est_hours) || 0), 0);
+        left = round2(Math.min(left, openEst));
+      }
       if (!left) continue;
       const key = byPerson ? who : p.project_id;
       // Open tasks with an estimate and a due date inside the window go in their own week
@@ -221,29 +228,92 @@ function workloadChart(opts) {
     const r = colEl.getBoundingClientRect();
     tip.style.left = `${Math.min(Math.max(0, r.left - box.left + r.width / 2 - 120), box.width - 250)}px`;
   };
-  const cols = colData.map((c) => {
-    const over = target && c.logged + c.ahead > target + 0.25;
-    const monthStart = [...Array(7)].map((_, i) => addDays(c.ws, i)).find((d) => d.slice(8) === '01');
+  // The wave: each project is a band stacked on the ones below it, drawn as smooth curves through each week;
+  // the top line (the total) rolls through a node on every week. Logged weeks are solid, weeks ahead fade and the line
+  // goes dashed. Weeks where 4 or more projects overlap get a gold warning node and a soft salmon column
+  const n = weeks.length;
+  const nowIdx = Math.max(0, weeks.indexOf(thisWeek));
+  const shownKeys = keys.filter(shown);
+  const val = (c, k) => c.segs.filter((s) => s.k === k).reduce((t, s) => t + s.h, 0);
+  const X = (i) => (i + 0.5) * 100;
+  const Y = (v) => plotH - (v / max) * plotH;
+  const cum = []; // cum[j][i] = top of band j in week i
+  shownKeys.forEach((k, j) => { cum[j] = colData.map((c, i) => (j ? cum[j - 1][i] : 0) + val(c, k)); });
+  const base = colData.map(() => 0);
+  const ns = 'http://www.w3.org/2000/svg';
+  const sv = (tag, attrs) => { const e = document.createElementNS(ns, tag); Object.entries(attrs).forEach(([k, v]) => v != null && e.setAttribute(k, v)); return e; };
+  const pts = (arr) => arr.map((v, i) => [X(i), Y(v)]);
+  // Monotone cubic through the points (never overshoots below zero or above a peak)
+  const curve = (P, move = true) => {
+    if (P.length === 1) return `${move ? 'M' : 'L'}${P[0][0] - 50},${P[0][1]}L${P[0][0] + 50},${P[0][1]}`;
+    const m = P.map(() => 0); const dx = []; const sl = [];
+    for (let i = 0; i < P.length - 1; i++) { dx[i] = P[i + 1][0] - P[i][0]; sl[i] = (P[i + 1][1] - P[i][1]) / dx[i]; }
+    m[0] = sl[0]; m[P.length - 1] = sl[P.length - 2];
+    for (let i = 1; i < P.length - 1; i++) m[i] = sl[i - 1] * sl[i] <= 0 ? 0 : (3 * (dx[i - 1] + dx[i])) / ((2 * dx[i] + dx[i - 1]) / sl[i - 1] + (dx[i] + 2 * dx[i - 1]) / sl[i]);
+    let d = `${move ? 'M' : 'L'}${P[0][0]},${P[0][1]}`;
+    for (let i = 0; i < P.length - 1; i++) { const h = dx[i] / 3; d += `C${P[i][0] + h},${P[i][1] + m[i] * h} ${P[i + 1][0] - h},${P[i + 1][1] - m[i + 1] * h} ${P[i + 1][0]},${P[i + 1][1]}`; }
+    return d;
+  };
+  const band = (upper, lower) => `${curve(pts(upper))}${curve(pts(lower).reverse(), false)}Z`;
+  const uid = `wl${Math.random().toString(36).slice(2, 8)}`;
+  const svg = sv('svg', { class: 'wl-svg', viewBox: `0 0 ${n * 100} ${plotH}`, preserveAspectRatio: 'none', 'aria-hidden': 'true' });
+  const defs = sv('defs', {});
+  const clipPast = sv('clipPath', { id: `${uid}-past` }); clipPast.append(sv('rect', { x: 0, y: -10, width: nowIdx * 100 + 50, height: plotH + 20 }));
+  const clipNext = sv('clipPath', { id: `${uid}-next` }); clipNext.append(sv('rect', { x: nowIdx * 100 + 50, y: -10, width: n * 100, height: plotH + 20 }));
+  defs.append(clipPast, clipNext); svg.append(defs);
+  const counts = colData.map((c) => shownKeys.filter((k) => val(c, k) >= 0.25).length);
+  counts.forEach((ct, i) => { if (ct >= 4) svg.append(sv('rect', { class: 'wl-warn-col', x: i * 100, y: 0, width: 100, height: plotH })); });
+  shownKeys.forEach((k, j) => {
+    const d = band(cum[j], j ? cum[j - 1] : base);
+    const color = wlKeyInfo(k, opts.byPerson).color;
+    svg.append(sv('path', { d, fill: color, class: 'wl-band', 'clip-path': `url(#${uid}-past)` }));
+    svg.append(sv('path', { d, fill: color, class: 'wl-band ahead', 'clip-path': `url(#${uid}-next)` }));
+  });
+  // A thin gap line along the top of each band (except the top one) so the colors read apart where they meet
+  shownKeys.slice(0, -1).forEach((k, j) => svg.append(sv('path', { d: curve(pts(cum[j])), class: 'wl-edge', 'vector-effect': 'non-scaling-stroke' })));
+  if (shownKeys.length) {
+    const top = curve(pts(cum[shownKeys.length - 1]));
+    svg.append(sv('path', { d: top, class: 'wl-line', 'clip-path': `url(#${uid}-past)`, 'vector-effect': 'non-scaling-stroke' }));
+    svg.append(sv('path', { d: top, class: 'wl-line ahead', 'clip-path': `url(#${uid}-next)`, 'vector-effect': 'non-scaling-stroke' }));
+  }
+  if (target) svg.append(sv('line', { x1: 0, x2: n * 100, y1: Y(target), y2: Y(target), class: 'wl-target-line', 'vector-effect': 'non-scaling-stroke' }));
+  // Nodes and labels sit on top as HTML so they stay round and crisp at any width
+  const nodes = el('div', { class: 'wl-nodes', style: `height: ${plotH}px` },
+    target ? el('span', { class: 'wl-target-tag', style: `bottom: ${(target / max) * plotH}px` }, `${opts.compact ? '' : 'Target '}${fmtH(target)}`) : null,
+    colData.map((c, i) => {
+      const tot = c.logged + c.ahead;
+      if (!tot) return null;
+      const over = target && tot > target + 0.25;
+      const warn = counts[i] >= 4;
+      const left = `${((i + 0.5) / n) * 100}%`;
+      const bottom = (tot / max) * plotH;
+      return [
+        n <= 60 || warn ? el('span', { class: `wl-node${i >= nowIdx && c.ahead ? ' ahead' : ''}${warn ? ' warn' : ''}`, style: `left: ${left}; bottom: ${bottom}px` }) : null,
+        warn ? el('span', { class: 'wl-warn-tag', style: `left: ${left}; bottom: ${bottom + 10}px`, title: `${counts[i]} projects overlap this week` }, `⚠ ${counts[i]}`) : null,
+        wide && !warn ? el('span', { class: `wl-total${over ? ' over' : ''}`, style: `left: ${left}; bottom: ${bottom + 8}px` }, `${over ? '▲ ' : ''}${fmtH(tot)}`) : null,
+      ];
+    }).flat());
+  const cross = el('div', { class: 'wl-cross', hidden: true, style: `height: ${plotH}px` });
+  const cols = colData.map((c, i) => {
+    const monthStart = [...Array(7)].map((_, k) => addDays(c.ws, k)).find((d) => d.slice(8) === '01');
     const col = el('div', { class: `wl-col${c.ws === thisWeek ? ' now' : ''}${c.ws < thisWeek ? ' past' : ''}${monthStart ? ' month-start' : ''}`,
-      tabindex: opts.compact ? null : '0', 'aria-label': `Week of ${weekLabel(c.ws)}: ${fmtH(c.logged)} logged${c.ahead ? `, ${fmtH(c.ahead)} ahead` : ''}` },
+      tabindex: opts.compact ? null : '0', 'aria-label': `Week of ${weekLabel(c.ws)}: ${fmtH(c.logged)} logged${c.ahead ? `, ${fmtH(c.ahead)} ahead` : ''}${counts[i] >= 4 ? `, ${counts[i]} projects overlap` : ''}` },
       monthStart ? el('span', { class: 'wl-month' }, parseIso(monthStart).toLocaleDateString('en-US', monthStart.slice(5, 7) === '01' || !wide ? { month: 'short', year: 'numeric' } : { month: 'short' })) : null,
-      el('div', { class: 'wl-stack', style: `height: ${plotH}px` },
-        wide && (c.logged + c.ahead) ? el('span', { class: `wl-total${over ? ' over' : ''}`, style: `bottom: ${((c.logged + c.ahead) / max) * plotH + 2}px` }, `${over ? '▲ ' : ''}${fmtH(c.logged + c.ahead)}`) : null,
-        ...c.segs.map((s) => el('div', { class: `wl-seg ${s.kind}`, style: `height: ${(s.h / max) * plotH}px; --c: ${wlKeyInfo(s.k, opts.byPerson).color}` }))),
+      el('div', { class: 'wl-hit', style: `height: ${plotH}px` }),
       wide || opts.compact ? el('span', { class: 'wl-wk' }, opts.compact ? shortDate(c.ws) : `${shortDate(c.ws)}–${parseIso(addDays(c.ws, 6)).getDate()}`) : null);
-    col.addEventListener('mouseenter', () => showTip(c, col));
-    col.addEventListener('focus', () => showTip(c, col));
-    col.addEventListener('mouseleave', () => { tip.hidden = true; });
+    const enter = () => { showTip(c, col); cross.hidden = false; cross.style.left = `${((i + 0.5) / n) * 100}%`; };
+    col.addEventListener('mouseenter', enter);
+    col.addEventListener('focus', enter);
+    col.addEventListener('mouseleave', () => { tip.hidden = true; cross.hidden = true; });
     if (opts.compact) col.addEventListener('click', () => { location.hash = '#hours'; });
     return col;
   });
   const scroller = el('div', { class: `wl-scroll${wide ? ' wide' : ''}${opts.compact ? ' compact' : ''}` },
-    el('div', { class: 'wl-cols', style: wide ? `width: ${weeks.length * 92}px` : null },
-      target ? el('div', { class: 'wl-target', style: `bottom: ${(target / max) * plotH + (wide || opts.compact ? 18 : 0)}px`, title: `Weekly work target ${target} h` },
-        el('span', {}, `${opts.compact ? '' : 'Target '}${fmtH(target)}`)) : null,
+    el('div', { class: 'wl-cols', style: wide ? `width: ${n * 92}px` : null },
+      el('div', { class: 'wl-plot', style: `height: ${plotH}px` }, svg, cross, nodes),
       ...cols));
   const chart = el('div', { class: `wl-chart${opts.compact ? ' compact' : ''}` }, scroller, tip);
-  if (wide || opts.compact) setTimeout(() => { const now = scroller.querySelector('.wl-col.now'); if (now && wide) scroller.scrollLeft = Math.max(0, now.offsetLeft - 92); }, 0);
+  if (wide) setTimeout(() => { const now = scroller.querySelector('.wl-col.now'); if (now) scroller.scrollLeft = Math.max(0, now.offsetLeft - 92); }, 0);
   return { node: chart, keys, notes: fc.notes, colData, weeks };
 }
 const fmtH = (h) => `${Math.round(h * 10) / 10} h`;
@@ -301,7 +371,7 @@ function workloadPanel() {
       el('div', { class: 'wl-chips', role: 'group', 'aria-label': 'Projects shown' }, chips,
         wlState.hidden.size ? el('button', { type: 'button', class: 'link', onclick: () => { wlState.hidden = new Set(); draw(); } }, 'Show all') : null),
       c.node,
-      el('p', { class: 'field-hint wl-key' }, el('span', { class: 'wl-sw' }), ' Solid is logged  ', el('span', { class: 'wl-sw ahead' }), ' Striped is still ahead (remaining estimate spread to each project\'s end date)',
+      el('p', { class: 'field-hint wl-key' }, el('span', { class: 'wl-sw' }), ' Solid is logged  ', el('span', { class: 'wl-sw ahead' }), ' Faded with a dashed line is still ahead (remaining estimate spread to each project\'s end date)  ', el('span', { class: 'wl-warn-inline' }, '⚠ 4'), ' 4 or more projects overlap that week',
         wlState.zoom === '5w' ? '. Scroll sideways for earlier and later weeks' : ''),
       notices.length ? el('ul', { class: 'wl-notes' }, notices.map((n) => el('li', { class: n.level }, el('span', { 'aria-hidden': 'true' }, n.level === 'over' ? '⚠ ' : '◔ '), n.text, ' ',
         el('a', { href: `#project/${n.p.project_id}` }, 'Open')))) : null,
@@ -415,5 +485,6 @@ function workloadMonthRow(ws, people) {
     el('div', { class: 'wl-hbar' }, segs.sort((x, y) => String(x.k).localeCompare(String(y.k))).map((s) => el('span', {
       class: `wl-seg ${s.kind}`, style: `width: ${(s.h / scale) * 100}%; --c: ${wlKeyInfo(s.k, false).color}`,
       title: `${people.length > 1 ? `${s.who}: ` : ''}${wlKeyInfo(s.k, false).name}, ${fmtH(s.h)} ${s.kind === 'logged' ? 'logged' : 'ahead'}` }))),
-    el('span', { class: 'wl-month-total' }, total ? `${fmtH(total)}${target ? ` of ${fmtH(target)}` : ''}` : ''));
+    el('span', { class: 'wl-month-total' }, new Set(segs.map((x) => x.k)).size >= 4 ? el('span', { class: 'wl-warn-inline', title: `${new Set(segs.map((x) => x.k)).size} projects overlap this week` }, `⚠ ${new Set(segs.map((x) => x.k)).size} `) : null,
+      total ? `${fmtH(total)}${target ? ` of ${fmtH(target)}` : ''}` : ''));
 }

@@ -489,11 +489,27 @@ function taskRow(t, opts = {}) {
         onclick: () => { if (expanded) state.openTasks.delete(t.ticket_id); else state.openTasks.add(t.ticket_id); render(); },
       }, `${expanded ? 'Hide' : 'Show'} ${plural(kids.length, 'subtask')}`) : null,
     ),
+    opts.noMs ? null : msBadge(t),
   );
   if (kids.length && expanded) {
     li.append(el('ul', { class: 'task-list sub' }, sortSubs(kids).map((k) => taskRow(k, { showAssignee: true }))));
   }
   return li;
+}
+
+// Milestone number on a task: M1, M2... in the project's milestone order (a subtask with none uses its parent's)
+function msOfTask(t) {
+  const d = state.data;
+  let id = t.milestone_id;
+  if (!id && t.parent_ticket) { const par = d.tickets.find((x) => x.ticket_id === t.parent_ticket); id = par && par.milestone_id; }
+  if (!id) return null;
+  const list = d.milestones.filter((m) => m.project_id === t.project);
+  const i = list.findIndex((m) => m.milestone_id === id);
+  return i < 0 ? null : { n: i + 1, m: list[i] };
+}
+function msBadge(t) {
+  const x = msOfTask(t);
+  return x ? el('span', { class: 'ms-badge', title: `Milestone ${x.n}: ${x.m.milestone}` }, `M${x.n}`) : null;
 }
 
 // Small stamps on a task: Study for education work, and its step in each sequence it's in (opens that sequence)
@@ -902,8 +918,15 @@ function renderProjectPage(id) {
       el('div', { class: 'panel' },
         el('h3', {}, 'Progress'),
         p.status === 'Maintenance' ? maintenanceRow(p) : meter(p),
-        milestones.length ? el('ol', { class: 'milestones' }, milestones.map((m) => el('li', { 'data-status': m.status },
-          el('strong', {}, m.milestone), el('span', {}, [m.status, m.target_date ? `target ${m.target_date}` : ''].filter(Boolean).join(', '))))) : null),
+        milestones.length ? el('ol', { class: 'milestones' }, milestones.map((m, i) => {
+          const open = tasks.filter((t) => t.status !== 'Done' && (msOfTask(t) || {}).m === m).length;
+          return el('li', { 'data-status': m.status },
+            el('button', { type: 'button', class: 'link ms-jump', title: 'Show this milestone\'s open tasks', onclick: () => {
+              const g = document.getElementById(`ms-group-${m.milestone_id}`);
+              if (g) { g.open = true; g.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
+            } }, el('span', { class: 'ms-badge' }, `M${i + 1}`), el('strong', {}, m.milestone)),
+            el('span', {}, [m.status, m.target_date ? `target ${m.target_date}` : '', open ? `${plural(open, 'open task')}` : 'no open tasks'].filter(Boolean).join(', ')));
+        })) : null),
       el('div', { class: 'panel' },
         el('h3', {}, 'Details'),
         el('dl', { class: 'facts' },
@@ -923,8 +946,14 @@ function renderProjectPage(id) {
       el('div', { class: 'projects-head' },
         el('h3', {}, `Tasks${tasks.length ? ` (${taskCounts(id)})` : ''}`),
         el('button', { type: 'button', class: 'link', onclick: () => openTask({ project: id }) }, 'Add task')),
-      top.length ? el('ul', { class: 'task-list' }, top.map((t) => taskRow(t, { withSubtasks: true, expandAll: true, showAssignee: true })))
-        : el('p', { class: 'meter-empty' }, 'No open tasks on this project.')),
+      !top.length ? el('p', { class: 'meter-empty' }, 'No open tasks on this project.')
+        : milestones.length ? [...milestones.map((m, i) => ({ key: m.milestone_id, label: `M${i + 1} ${m.milestone}`, m })), { key: '', label: 'No milestone', m: null }]
+          .map((g) => ({ ...g, rows: top.filter((t) => ((msOfTask(t) || {}).m || null) === g.m) }))
+          .filter((g) => g.rows.length)
+          .map((g) => el('details', { class: 'ms-group', id: `ms-group-${g.key || 'none'}`, open: true },
+            el('summary', {}, el('span', { class: 'fold-caret', 'aria-hidden': 'true' }, '▸'), g.label, el('span', { class: 'week-head-sum' }, plural(g.rows.length, 'open task'))),
+            el('ul', { class: 'task-list' }, g.rows.map((t) => taskRow(t, { withSubtasks: true, expandAll: true, showAssignee: true, noMs: true })))))
+          : el('ul', { class: 'task-list' }, top.map((t) => taskRow(t, { withSubtasks: true, expandAll: true, showAssignee: true })))),
     el('div', { class: 'panel' },
       el('h3', {}, 'Log'),
       log.length ? logList(log, false) : el('p', { class: 'meter-empty' }, 'Checked-off tasks for this project will show up here.')),
@@ -1012,6 +1041,7 @@ function renderTasks() {
       ticket_id: el('td', { class: 'id-cell' }, t.ticket_id),
       task: el('td', { class: 'task-cell' },
         el('button', { type: 'button', class: 'task-open', onclick: () => openTask({ task: t }) }, el('span', { class: 'task-name' }, t.task)),
+        state.ticketing ? null : msBadge(t),
         taskStamps(t),
         kids.length ? el('button', { type: 'button', class: 'link sub-toggle', 'aria-expanded': String(open), onclick: () => {
           if (open) state.openTasks.delete(t.ticket_id); else state.openTasks.add(t.ticket_id);
