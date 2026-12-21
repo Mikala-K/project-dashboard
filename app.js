@@ -102,6 +102,14 @@ const isEduTicket = (t) => !!t && isEdu(projectOf(t.project) || {});
 const isEduLog = (l) => isEdu(projectOf(l.project) || (clientById(l.project) ? { client: l.project } : {}));
 // What education time is called on the page (Log, game plan, close-out). One word to change if it becomes "Learning"
 const STUDY_LABEL = 'Study';
+// Preferences icon by This week (s61): sliders, sized to match the month view's calendar icon
+const PREF_ICON = () => {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('aria-hidden', 'true'); svg.setAttribute('class', 'pref-svg');
+  svg.innerHTML = '<g fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></g>';
+  return svg;
+};
 // A study session: everything logged in it belongs to an education project. Study and work sessions never mix
 function isStudySession(s) {
   const rows = state.data.log.filter((l) => l.session_id === s.session_id && !['Calendar', 'Removed'].includes(l.source));
@@ -2484,8 +2492,8 @@ function renderHours() {
       class: 'week-seg', 'data-type': t, style: `flex: ${h} 1 0`, title: segTitle(t, h) },
       (h / barTotal) > 0.07 ? el('span', {}, t === 'Outside job' ? `${set.externalLabel} ${round2(h)}` : `${round2(h)}`) : null)));
   // One line under the bar with the week's hour plan
-  const planLine = set.setUp ? el('p', { class: 'field-hint week-plan-line' }, [
-    capped ? `Work ${set.capacity} h${set.frozen ? ` (${set.frozen} h off${set.off && set.off.paid ? ', paid' : ''})` : ''}` : 'Work, no cap',
+  const planLine = set.setUp ? el('p', { class: 'field-hint week-plan-line' }, 'Allocation: ' + [
+    capped ? `work ${set.capacity} h${set.frozen ? ` (${set.frozen} h off${set.off && set.off.paid ? ', paid' : ''})` : ''}` : 'work, no cap',
     showEdu ? `education ${set.education} h (${w.edu} logged)` : '',
     set.external ? `${set.externalLabel} ${set.external} h` : '',
   ].filter(Boolean).join(', ') + (set.external || (showEdu && set.education) ? `. ${round2((capped ? set.capacity : w.total) + (showEdu ? set.education : 0) + set.external)} h in all` : '')) : null;
@@ -2631,7 +2639,7 @@ function renderHours() {
     el('div', { class: 'panel' },
       el('div', { class: 'projects-head' }, el('h3', {}, 'This week'),
         el('span', {}, el('button', { type: 'button', class: 'link month-icon', title: 'Month view', 'aria-label': 'Month view', onclick: () => openMonth() }, '📅'),
-          self ? el('button', { type: 'button', class: 'link month-btn', onclick: () => openHoursSetup('time') }, 'Preferences') : null)),
+          self ? el('button', { type: 'button', class: 'link month-icon pref-icon', title: 'Preferences', 'aria-label': 'Preferences', onclick: () => openHoursSetup('time') }, PREF_ICON()) : null)),
       set.notes ? el('p', { class: 'field-hint' }, set.notes) : null,
       w.total || capped ? bar : null,
       planLine,

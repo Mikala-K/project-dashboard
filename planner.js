@@ -362,7 +362,7 @@ function gpDayMeetHours(ws, day) {
 function gpDayScheduled(ws, day) {
   const g = (state.gp || {})[ws];
   if (!g || !g.loaded) return null;
-  return round2(g.blocks.filter((b) => b.date === day && !(workOnly() && gpBlockEdu(b))).reduce((s, b) => s + gpHours(b), 0)
+  return round2(gpLive(g).filter((b) => b.date === day && !(workOnly() && gpBlockEdu(b))).reduce((s, b) => s + gpHours(b), 0)
     + gpDayMeetHours(ws, day)
     + gpLooseOn(ws, day).filter((l) => !(workOnly() && isEduLog(l))).reduce((s, l) => s + (Number(l.actual_hours) || 0), 0));
 }
@@ -371,19 +371,33 @@ function gpDayScheduled(ws, day) {
 function gpWeekTotals(ws) {
   const days = [...Array(7)].map((_, i) => addDays(ws, i));
   const g = gpState(ws);
+  const live = gpLive(g);
   const hrs = (l) => Number(l.actual_hours) || 0;
   const looseAll = days.flatMap((d) => gpLooseOn(ws, d));
-  const logged = round2(g.blocks.filter((b) => b.session_id && !gpBlockEdu(b)).reduce((s, b) => s + gpHours(b), 0));
+  const logged = round2(live.filter((b) => b.session_id && !gpBlockEdu(b)).reduce((s, b) => s + gpHours(b), 0));
   // Planned work still ahead; a block on a past day that never became a session didn't happen, so it's left out
-  const blocks = round2(g.blocks.filter((b) => !b.session_id && !gpBlockEdu(b) && b.date >= todayIso()).reduce((s, b) => s + gpLen(b), 0));
+  const blocks = round2(live.filter((b) => !b.session_id && !gpBlockEdu(b) && b.date >= todayIso()).reduce((s, b) => s + gpLen(b), 0));
   const loose = round2(looseAll.filter((l) => !isEduLog(l)).reduce((t, l) => t + hrs(l), 0));
   // Education: study sessions and study one-offs already logged, plus study blocks still planned
-  const eduLogged = round2(g.blocks.filter((b) => b.session_id && gpBlockEdu(b)).reduce((s, b) => s + gpHours(b), 0)
+  const eduLogged = round2(live.filter((b) => b.session_id && gpBlockEdu(b)).reduce((s, b) => s + gpHours(b), 0)
     + looseAll.filter(isEduLog).reduce((t, l) => t + hrs(l), 0));
-  const eduPlanned = round2(g.blocks.filter((b) => !b.session_id && gpBlockEdu(b)).reduce((s, b) => s + gpLen(b), 0));
+  const eduPlanned = round2(live.filter((b) => !b.session_id && gpBlockEdu(b)).reduce((s, b) => s + gpLen(b), 0));
   const meetings = round2(days.reduce((s, d) => s + gpDayMeetHours(ws, d), 0));
-  return { logged, blocks, edu: round2(eduLogged + eduPlanned), eduLogged, eduPlanned, loose, meetings, total: round2(logged + blocks + loose + meetings) };
+  // Work already in the Log: sessions, standalone check-offs and meetings the calendar bridge has logged
+  const meetLogged = round2(days.reduce((s, d) => s + gpLogMeetings(d).reduce((t, l) => t + hrs(l), 0), 0));
+  const workLogged = round2(logged + loose + meetLogged);
+  return { logged, blocks, edu: round2(eduLogged + eduPlanned), eduLogged, eduPlanned, loose, meetings, meetLogged, workLogged,
+    total: round2(logged + blocks + loose + meetings) };
 }
+// A past block still locked to a session that no longer exists (deleted from the Log or by another chat) holds
+// no hours of its own: whatever happened in it lives in the Log already. It stays in the plan as the sheet has it,
+// but it never counts toward the week's totals and doesn't show on the game plan (s61)
+function gpOrphan(b) {
+  if (!b || !b.session_id || b.date >= todayIso()) return false;
+  if ((state.data.sessions || []).length >= 300) return false; // the webhook sends the newest 300, so it may just be older
+  return !mySessions().some((x) => x.session_id === b.session_id);
+}
+const gpLive = (g) => g.blocks.filter((b) => !gpOrphan(b));
 // A block locked to a session counts the session's logged time, since the Log is where hours live: editing the
 // session or any of its Log entries changes the game plan's totals too. Other blocks count their length
 function gpSessionHours(sid) {
@@ -423,7 +437,7 @@ function gpDayTasks(ws, day) {
   const g = (state.gp || {})[ws];
   if (!g || !g.loaded) return null;
   const ids = new Set();
-  g.blocks.filter((b) => b.date === day).forEach((b) => {
+  gpLive(g).filter((b) => b.date === day).forEach((b) => {
     gpIds(b).forEach((id) => { const piece = gpPiece(id); const tid = piece ? piece.ticket_id : (/^L-/.test(id) ? '' : id); if (tid) ids.add(tid); });
     if (b.session_id) state.data.log.filter((l) => l.session_id === b.session_id && l.ticket_id).forEach((l) => ids.add(l.ticket_id));
   });
@@ -1131,10 +1145,7 @@ function gamePlanPanel(ws) {
   const today = todayIso();
   const days = [...Array(7)].map((_, i) => addDays(ws, i));
   const wk = gpWeekTotals(ws);
-  const meetHours = wk.meetings;
   const planned = wk.total;
-  const parts = [wk.logged ? `${wk.logged} h logged` : '', wk.blocks ? `${wk.blocks} h planned` : '', meetHours ? `${meetHours} h meetings` : '',
-    wk.loose ? `${wk.loose} h outside sessions` : ''].filter(Boolean);
   const set = weekSettings(ws);
   const target = set.setUp && !set.noCap ? round2(set.capacity - set.frozen) : null;
   const eduTarget = set.setUp && !workOnly() ? set.education : 0;
@@ -1168,7 +1179,7 @@ function gamePlanPanel(ws) {
       }));
     }
     g.blocks.forEach((b, i) => {
-      if (b.date !== day) return;
+      if (b.date !== day || gpOrphan(b)) return;
       const edu = gpBlockEdu(b);
       if (edu && workOnly()) return;
       if (b.session_id) {
@@ -1236,11 +1247,23 @@ function gamePlanPanel(ws) {
     el('div', { class: 'gp-chips' }, shown.map((t) => gpChip(ws, t, null))));
   gpDropTarget(tray, (v) => { if (!v.startsWith('block:')) gpMove(ws, v, null); });
 
+  // The summary at a glance (s61): what's logged against each target. Work only shows work alone; everything adds
+  // education and the total. What's still planned shows only in the full view
+  const ofWork = target !== null ? `${target} h work` : 'work';
+  const ahead = round2(planned - wk.workLogged);
+  const showEduSum = !workOnly() && (eduTarget || wk.edu);
+  const gpSummary = (workOnly()
+    ? `${wk.workLogged} h logged of ${ofWork}`
+    : [`${wk.workLogged} h logged of ${ofWork}${ahead > 0 ? ` (${ahead} h planned)` : ''}`,
+      showEduSum ? `${wk.eduLogged} of ${eduTarget} h education logged${wk.eduPlanned ? ` (${wk.eduPlanned} h planned)` : ''}` : '',
+      showEduSum ? `${round2(wk.workLogged + wk.eduLogged)} h logged in all` : ''].filter(Boolean).join(', '))
+    + (g.dirty ? ', not saved yet' : '');
+  // Green when it matches the target, rose when over: Work only goes by what's logged, the full view by the whole plan
+  const sumVal = workOnly() ? wk.workLogged : planned;
   const pastWeek = addDays(ws, 6) < today;
   const box = el('details', { class: 'panel gp-panel', id: 'game-plan', open: open || null },
     el('summary', { class: 'projects-head' }, el('h3', {}, 'Game plan'),
-      el('span', { class: `gp-total${target !== null && Math.abs(planned - target) < 0.01 ? ' met' : target !== null && planned > target ? ' over' : ''}` },
-        `${planned} h of ${target !== null ? `${target} h work` : 'work'}${parts.length ? ` (${parts.join(', ')})` : ''}${!workOnly() && (eduTarget || wk.edu) ? `, ${wk.edu} of ${eduTarget} h education${wk.eduLogged && wk.eduPlanned ? ` (${wk.eduLogged} h logged, ${wk.eduPlanned} h planned)` : ''}` : ''}${g.dirty ? ', not saved yet' : ''}`)),
+      el('span', { class: `gp-total${target !== null && Math.abs(sumVal - target) < 0.01 ? ' met' : target !== null && sumVal > target ? ' over' : ''}` }, gpSummary)),
     el('div', { class: 'card-actions gp-actions' },
       !pastWeek ? el('button', { type: 'button', class: 'top-btn solid', disabled: g.loading || null, onclick: () => {
         if (g.blocks.some((b) => b.date >= today && !b.session_id) && !window.confirm('Replace every block that hasn\'t started yet with a fresh plan? Past blocks, the one you\'re in and finished sessions stay as they are.')) return;

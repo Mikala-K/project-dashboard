@@ -694,8 +694,9 @@ details.session-group > .type-chips, details.session-group > .card-actions { mar
 
 .gp-panel > summary { list-style: none; cursor: pointer; }
 .gp-panel > summary::-webkit-details-marker { display: none; }
-.gp-panel > summary h3::after { content: ' ▾'; color: var(--ink-soft); font-size: 14px; }
-.gp-panel:not([open]) > summary h3::after { content: ' ▸'; }
+/* Same arrow as Workload: before the title, pointing right when folded and down when open (s61) */
+.gp-panel > summary h3::before { content: "▸ "; color: var(--link); }
+.gp-panel[open] > summary h3::before { content: "▾ "; }
 .gp-slot { font-size: 11px; padding: 4px 7px; border-radius: 6px; border: 1px dashed rgba(255,255,255,.18); color: var(--ink-soft); display: grid; gap: 2px; }
 .gp-slot.armed { border-color: var(--link); color: var(--ink); }
 .gp-slot.drop { outline: 2px dashed var(--link); }
@@ -922,6 +923,8 @@ tr[draggable="true"] { cursor: grab; }
 .fw-box[hidden] { display: none; }
 .panel.fw-off { opacity: 0.6; padding-top: 12px; padding-bottom: 12px; }
 .month-icon { font-size: 26px; line-height: 1; text-decoration: none; padding: 2px 4px; }
+.pref-icon { margin-left: 4px; color: var(--link); vertical-align: top; }
+.pref-icon .pref-svg { width: 1em; height: 1em; display: block; }
 .dialog.xwide { width: min(1340px, 98vw); }
 
 /* Log: weeks fold up, older history behind a button (s59) */
