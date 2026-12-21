@@ -692,7 +692,8 @@ function gpGenerate(ws) {
   // Regenerating only replaces blocks that haven't started yet: past days, earlier today, the block you're in
   // right now and finished sessions all stay. Time already logged counts toward the target
   const nowExact = (() => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); })();
-  const keep = g.blocks.filter((b) => b.date < today || b.session_id || (b.date === today && gpMin(b.start) <= nowExact));
+  // Non-work (study) blocks are hers to place by hand (s62), so Regenerate leaves every one of them where it is
+  const keep = g.blocks.filter((b) => b.date < today || b.session_id || (b.date === today && gpMin(b.start) <= nowExact) || gpBlockEdu(b));
   g.blocks = keep;
   keep.filter((b) => !b.session_id).forEach(gpSortBlock); // High work back on top in blocks that stay
   const logged = ws <= today ? weekData(ws).total : 0;
@@ -732,26 +733,9 @@ function gpGenerate(ws) {
   // Where each task sits, so sequence steps land after the step before them
   const placedAt = {};
   keep.forEach((b) => gpIds(b).forEach((id) => { placedAt[id] = gpKey(b); }));
-  // Education goes in first so school time isn't squeezed out by work; it only takes education tasks
-  const eduTasks = gpCandidates().filter((t) => isEduTicket(t) && !keep.some((b) => gpIds(b).includes(t.ticket_id))).sort(gpRank);
-  const eduKept = keep.filter((b) => !b.session_id && gpBlockEdu(b)).reduce((t, b) => t + gpLen(b), 0);
-  const eduLeft = set.setUp && eduTasks.length ? Math.max(0, (set.education || 0) - (ws <= today ? weekData(ws).edu : 0) - eduKept) * 60 : 0;
-  const eduBlocks = carve(eduLeft, openSegs());
-  const eduRoom = eduBlocks.map((b) => gpLen(b));
-  gpInOrder(eduTasks, placedAt, (t, after) => {
-    const est = gpEst(t);
-    const ok = (j) => gpKey(eduBlocks[j]) >= after;
-    let i = eduRoom.findIndex((r, j) => ok(j) && r >= est - 0.001);
-    if (i < 0) i = eduRoom.findIndex((r, j) => ok(j) && r > 0); // a big class still starts in the first education block with room
-    if (i < 0) return false;
-    gpInsert(eduBlocks[i], t.ticket_id);
-    eduRoom[i] = round2(eduRoom[i] - est);
-    placedAt[t.ticket_id] = gpKey(eduBlocks[i]);
-    return true;
-  });
-  const eduUsed = eduBlocks.filter((b) => gpIds(b).length);
-  eduUsed.forEach((b) => gpIds(b).forEach((id) => { placedAt[id] = gpKey(b); }));
-  g.blocks = [...keep, ...eduUsed];
+  // Generate plans work only (s62): non-work tasks (education) wait in their own Next up list to be dropped in by hand
+  const eduUsed = [];
+  g.blocks = [...keep];
   const blocks = carve(left, openSegs());
   // Still short of the target: flexible windows (Settings > Availability) take the rest, earliest in the week first,
   // around busy times and the blocks already made
@@ -798,9 +782,8 @@ function gpGenerate(ws) {
   const all = [...keep, ...eduUsed, ...blocks];
   [...blocks, ...eduUsed].forEach((b) => delete b._order);
   g.blocks = all.sort((a, b) => gpKey(a).localeCompare(gpKey(b)));
-  const eduH = round2(eduUsed.reduce((s, b) => s + gpLen(b), 0));
   const plannedH = round2(blocks.reduce((s, b) => s + gpLen(b), 0));
-  g.msg = `Planned ${plannedH} h of work blocks${meetings ? ` plus ${meetings} h of meetings` : ''}${logged ? ` on top of ${logged} h logged` : ''}${underway ? ` and ${underway} h under way` : ''}, right up to your ${target} h target${eduH ? `, and ${eduH} h of education` : ''}.${leftOver.length ? ` ${leftOver.length} ${leftOver.length === 1 ? 'task waits' : 'tasks wait'} in Tasks to place.` : ''} Drag tasks and blocks around, then push.`;
+  g.msg = `Planned ${plannedH} h of work blocks${meetings ? ` plus ${meetings} h of meetings` : ''}${logged ? ` on top of ${logged} h logged` : ''}${underway ? ` and ${underway} h under way` : ''}, right up to your ${target} h target.${leftOver.length ? ` ${leftOver.length} ${leftOver.length === 1 ? 'task waits' : 'tasks wait'} in Tasks to place.` : ''} Drag tasks and blocks around, then push.`;
   gpChanged(ws);
 }
 
@@ -1235,16 +1218,26 @@ function gamePlanPanel(ws) {
       ...items.map((x) => x.node));
   };
 
-  // Tasks not in any block: the next 5 by priority, or all of them
+  // Tasks not in any block: the next 5 by priority, or all of them. Split in two (s62): non-work (education) sits on
+  // top in its own list to drop in by hand, since Generate plans work only; work tasks below
   // Continued tasks (progress logged, not finished) sit at the top
   const loose = gpCandidates().filter((t) => !placed.has(t.ticket_id) && !eduHidden(t) && !gpWaitingUnplaced(t, placed))
     .sort((a, b) => (gpContinued(a) ? 0 : 1) - (gpContinued(b) ? 0 : 1) || gpRank(a, b));
-  const shown = g.trayAll ? loose : loose.slice(0, GP_TRAY_TOP);
+  const trayList = (kind, label, list, hint) => {
+    const all = g.trayAll && g.trayAll[kind];
+    const shown = all ? list : list.slice(0, GP_TRAY_TOP);
+    return el('div', { class: `gp-tray-group ${kind}` },
+      el('div', { class: 'projects-head' }, el('strong', {}, !list.length ? label : all ? `${label} (${list.length})` : `${label} (${shown.length} of ${list.length})`),
+        list.length > GP_TRAY_TOP ? el('button', { type: 'button', class: 'link', onclick: () => { g.trayAll = { ...(g.trayAll || {}), [kind]: !all }; gpRerender(ws); } }, all ? 'Show the next 5' : 'Show all') : null),
+      hint ? el('p', { class: 'field-hint' }, hint) : null,
+      shown.length ? el('div', { class: 'gp-chips' }, shown.map((t) => gpChip(ws, t, null))) : el('p', { class: 'field-hint' }, 'Nothing waiting'));
+  };
+  const looseEdu = loose.filter(isEduTicket);
+  const looseWork = loose.filter((t) => !isEduTicket(t));
   const tray = el('div', { class: 'gp-tray' },
-    el('div', { class: 'projects-head' }, el('strong', {}, g.trayAll ? `Tasks to place (${loose.length})` : `Next up to place (${shown.length} of ${loose.length})`),
-      loose.length > GP_TRAY_TOP ? el('button', { type: 'button', class: 'link', onclick: () => { g.trayAll = !g.trayAll; gpRerender(ws); } }, g.trayAll ? 'Show the next 5' : 'Show all') : null),
     el('p', { class: 'field-hint' }, 'Drag a task onto a block or an open slot, or tap it and then tap where it goes. Drag a block onto an open slot to move it. Tap a task\'s time to change its estimate'),
-    el('div', { class: 'gp-chips' }, shown.map((t) => gpChip(ws, t, null))));
+    !workOnly() && looseEdu.length ? trayList('nonwork', 'Next up, non-work', looseEdu, 'Generate plans work only. Drop these into open time yourself; each one makes its own block') : null,
+    trayList('work', 'Next up, work', looseWork, ''));
   gpDropTarget(tray, (v) => { if (!v.startsWith('block:')) gpMove(ws, v, null); });
 
   // The summary at a glance (s61): what's logged against each target. Work only shows work alone; everything adds

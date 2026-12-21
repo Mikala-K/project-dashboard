@@ -1038,3 +1038,5 @@ details.ms-group[open] > summary .fold-caret { transform: rotate(90deg); }
 .wl-col:hover, .wl-col:focus-visible, .wl-col.now { background: none; }
 .wl-scroll.wide .wl-col { flex: 0 0 92px; }
 .wl-sw.ahead { background: color-mix(in srgb, var(--ink-soft) 40%, transparent); }
+/* Next up split into non-work and work (s62) */
+.gp-tray-group + .gp-tray-group { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
