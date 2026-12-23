@@ -105,6 +105,12 @@ const gpPinned = (t) => (String((projectOf(t.project) || {}).pinned || '').toLow
 const gpRank = (a, b) => gpPri(a) - gpPri(b) || gpPinned(a) - gpPinned(b)
   || String(toIso(a.due_date) || '9999').localeCompare(String(toIso(b.due_date) || '9999')) || idNum(a.ticket_id) - idNum(b.ticket_id);
 
+// A task marked "Schedule: end of week" in its notes (the weekly week close, T-263) goes last: at the end of
+// Saturday's last work block, or the week's last work block when Saturday has none, and stays last inside its block
+const GP_LAST = /^\s*schedule:\s*end of (the )?week/im;
+const gpIsLast = (t) => !!t && GP_LAST.test(String(t.notes || ''));
+const gpLastToEnd = (ids) => [...ids.filter((id) => !gpIsLast(gpTicket(id))), ...ids.filter((id) => gpIsLast(gpTicket(id)))];
+
 function gpAutoFocus(b) {
   const ts = gpIds(b).map(gpTicket).filter(Boolean);
   if (!ts.length) return 'WIPP work';
@@ -477,7 +483,7 @@ function gpReflow(ws, ids, afterKey) {
       const est = gpEst(t);
       if (used + est <= gpLen(b) + 0.001) { keep.push(t); used += est; } else over.push(t);
     }
-    b.task_ids = [...doneIds, ...keep.map((t) => t.ticket_id)].join(', ');
+    b.task_ids = [...doneIds, ...gpLastToEnd(keep.map((t) => t.ticket_id))].join(', ');
     queue = over;
   }
   return queue.map((t) => t.ticket_id); // these end up in "Tasks to place"
@@ -494,13 +500,13 @@ function gpInsert(b, id, beforeId) {
     at = t ? ids.findIndex((x) => !gpIsFixed(x, b) && gpTicket(x) && gpRank(t, gpTicket(x)) < 0) : -1;
   }
   if (at < 0) ids.push(id); else ids.splice(at, 0, id);
-  b.task_ids = ids.join(', ');
+  b.task_ids = gpLastToEnd(ids).join(', ');
 }
 function gpSortBlock(b) {
   const ids = gpIds(b);
   const fixed = ids.filter((x) => gpIsFixed(x, b) || !gpTicket(x));
   const open = ids.filter((x) => !fixed.includes(x)).sort((x, y) => gpRank(gpTicket(x), gpTicket(y)));
-  b.task_ids = [...fixed, ...open].join(', ');
+  b.task_ids = [...fixed, ...gpLastToEnd(open)].join(', ');
 }
 
 // ---------- finished sessions lock in their block ----------
@@ -764,6 +770,23 @@ function gpGenerate(ws) {
   const room = blocks.map((b) => gpLen(b));
   const placed = new Set(keep.flatMap(gpIds));
   const leftOver = [];
+  // End-of-week tasks (the weekly week close) get their time held at the end of the week first: Saturday's last
+  // work block, else the week's last work block. Repeating ones only in the week they're due
+  const lastTasks = gpCandidates().filter((x) => !placed.has(x.ticket_id) && !isEduTicket(x) && gpIsLast(x)
+    && !(repeatState(x) && (!toIso(x.due_date) || toIso(x.due_date) >= addDays(ws, 7))));
+  const lastFor = [];
+  if (lastTasks.length) {
+    const sat = addDays(ws, 6);
+    const pool = [...blocks.map((b, i) => ({ b, i })), ...keep.filter((b) => !b.session_id && !gpBlockEdu(b) && !gpPast(b)).map((b) => ({ b, i: -1 }))];
+    const latest = (list) => list.sort((x, y) => `${y.b.date} ${y.b.end}`.localeCompare(`${x.b.date} ${x.b.end}`))[0];
+    const spot = latest(pool.filter((x) => x.b.date === sat)) || latest(pool);
+    lastTasks.forEach((t) => {
+      if (!spot) { leftOver.push(t); return; }
+      if (spot.i >= 0) room[spot.i] = round2(room[spot.i] - gpEst(t));
+      lastFor.push([spot.b, t.ticket_id]);
+      placed.add(t.ticket_id);
+    });
+  }
   gpInOrder(gpCandidates().filter((x) => !placed.has(x.ticket_id) && !isEduTicket(x)).sort(gpRank), placedAt, (t, after) => {
     const due = toIso(t.due_date);
     if (repeatState(t) && (!due || due >= addDays(ws, 7))) return true; // repeating tasks only in the week they're due
@@ -777,6 +800,7 @@ function gpGenerate(ws) {
     placedAt[t.ticket_id] = gpKey(blocks[i]);
     return true;
   });
+  lastFor.forEach(([b, id]) => { b.task_ids = gpLastToEnd([...gpIds(b), id]).join(', '); });
   // Work blocks add up to the weekly work target and stop there: anything that doesn't fit (lowest priority, latest
   // in the week) waits in Tasks to place. Logging, estimates and dragging can move the total; Regenerate trims it back
   const all = [...keep, ...eduUsed, ...blocks];
